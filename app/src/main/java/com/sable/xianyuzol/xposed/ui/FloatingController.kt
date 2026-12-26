@@ -616,7 +616,7 @@ object FloatingController {
 
             val selectedSet = FilterEngine.state.dimSelections.getOrPut(dim.id) { linkedSetOf() }
             val chips = dim.options.map { opt ->
-                val cnt = FilterEngine.countOptionHits(dim, opt.pattern)
+                val cnt = FilterEngine.countOptionHits(dim, opt.label, opt.pattern)
                 val isSel = selectedSet.contains(opt.label)
                 makeChip("${opt.label} ($cnt)", active = isSel, dimZero = cnt == 0) {
                     if (selectedSet.contains(opt.label)) selectedSet.remove(opt.label)
@@ -924,6 +924,10 @@ object FloatingController {
                 FilterEngine.state.smartSoftMatch = !FilterEngine.state.smartSoftMatch
                 FilterEngine.saveToPrefs(); FilterEngine.reEvaluateCapturedPool(); renderAll()
             })
+            guardChips.add(makeChip("严格只显勾选品牌", active = FilterEngine.state.strictBrandOnly) {
+                FilterEngine.state.strictBrandOnly = !FilterEngine.state.strictBrandOnly
+                FilterEngine.saveToPrefs(); FilterEngine.reEvaluateCapturedPool(); renderAll()
+            })
             guardChips.add(makeChip("屏蔽推广AD", active = FilterEngine.state.blockAlimamaAd, dangerStyle = true) {
                 FilterEngine.state.blockAlimamaAd = !FilterEngine.state.blockAlimamaAd
                 FilterEngine.saveToPrefs(); FilterEngine.reEvaluateCapturedPool(); renderAll()
@@ -1134,6 +1138,15 @@ object FloatingController {
                         setTextColor(DANGER_RED)
                         setPadding(dp(6), dp(2), dp(6), dp(2))
                         background = roundedRect(DANGER_BG, dp(4), Color.parseColor("#FF7875"), dp(1))
+                    })
+                }
+                if (!item.primaryBrand.isNullOrBlank()) {
+                    badges.add(TextView(activity).apply {
+                        text = "品牌:${item.primaryBrand}"
+                        textSize = 10.5f
+                        setTextColor(Color.parseColor("#0958D9"))
+                        setPadding(dp(6), dp(2), dp(6), dp(2))
+                        background = roundedRect(Color.parseColor("#E6F4FF"), dp(4))
                     })
                 }
                 if (!item.matchedModelName.isNullOrBlank()) {

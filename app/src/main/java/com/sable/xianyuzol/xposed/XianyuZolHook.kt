@@ -12,6 +12,7 @@ import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
 import org.json.JSONObject
 import java.lang.reflect.Field
+import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.nio.charset.StandardCharsets
 import java.util.Collections
@@ -32,6 +33,8 @@ class XianyuZolHook : XposedModule() {
         @Volatile private var appHookInstalled = false
         @Volatile private var lifecycleRegistered = false
         @Volatile private var mtopHooksInstalled = false
+        @Volatile private var fastJsonParseMethod: Method? = null
+        @Volatile private var fastJsonLookupDone = false
     }
 
     override fun onModuleLoaded(param: XposedModuleInterface.ModuleLoadedParam) {
@@ -52,10 +55,7 @@ class XianyuZolHook : XposedModule() {
         FilterEngine.mtopHookStatus = "API ${getApiVersion()} 初始化中"
         FilterEngine.logDiag("API 102 onPackageReady: ${param.packageName} (框架 ${getFrameworkName()} ${getFrameworkVersion()})")
 
-        // 1. Hook Application.onCreate to init config and register floating pill lifecycle callbacks
         installApplicationLifecycleHook()
-
-        // 2. Install MtopResponse hooks immediately using target app ClassLoader
         installMtopHooks(cl)
     }
 
@@ -112,42 +112,57 @@ class XianyuZolHook : XposedModule() {
         if (mtopHooksInstalled) return
         mtopHooksInstalled = true
 
+        resolveFastJsonParser(classLoader)
+
         val methodNames = mtopRespClass.declaredMethods.map { it.name }.distinct().sorted()
         var hookedCount = 0
 
-        // A. parseJsonByte() after
+        // A. setBytedata(byte[]) before — catches payload earliest (even if setApi hasn't been called yet!)
+        hookedCount += hookAllByName(mtopRespClass, "setBytedata", "xy_zol_set_bytes") { chain ->
+            val argsList = chain.args
+            val resp = chain.thisObject
+            if (resp != null && argsList.isNotEmpty() && reentrancyGuard.get() != true) {
+                val rawBytes = argsList[0] as? ByteArray
+                if (rawBytes != null && rawBytes.isNotEmpty() && !processedResponses.containsKey(resp)) {
+                    var modifiedBytes: ByteArray? = null
+                    runWithGuard {
+                        val text = String(rawBytes, StandardCharsets.UTF_8)
+                        if (!text.contains("resultList")) return@runWithGuard
+                        val api = readApiName(resp) ?: MtopJsonFilter.extractApiFromJsonText(text)
+                        recordObservedApi(api, "setBytedata")
+                        if (!MtopJsonFilter.isTargetSearchApi(api)) return@runWithGuard
+                        processedResponses[resp] = true
+                        val root = JSONObject(text)
+                        val filterRes = MtopJsonFilter.processRootJson(api ?: "unknown", root)
+                        if (filterRes.modified && filterRes.filteredJson != null) {
+                            val newJsonStr = filterRes.filteredJson.toString()
+                            modifiedBytes = newJsonStr.toByteArray(StandardCharsets.UTF_8)
+                            writeFieldIfExists(resp, "dataJsonObject", filterRes.filteredJson)
+                            syncFastJsonField(resp, newJsonStr)
+                        }
+                    }
+                    val mb = modifiedBytes
+                    if (mb != null) {
+                        if (argsList.size == 1) {
+                            return@hookAllByName chain.proceed(arrayOf<Any>(mb))
+                        }
+                        val newArgs = arrayOfNulls<Any>(argsList.size)
+                        for (i in argsList.indices) {
+                            newArgs[i] = if (i == 0) mb else argsList[i]
+                        }
+                        return@hookAllByName chain.proceed(newArgs)
+                    }
+                }
+            }
+            chain.proceed()
+        }
+
+        // B. parseJsonByte() after
         hookedCount += hookAllByName(mtopRespClass, "parseJsonByte", "xy_zol_parse_json") { chain ->
             val res = chain.proceed()
             val resp = chain.thisObject
             if (resp != null) {
                 safelyProcessResponse(resp, "parseJsonByte")
-            }
-            res
-        }
-
-        // B. getDataJsonObject() after
-        hookedCount += hookAllByName(mtopRespClass, "getDataJsonObject", "xy_zol_get_json") { chain ->
-            val res = chain.proceed()
-            val resp = chain.thisObject
-            val jsonObj = res as? JSONObject
-            if (resp != null && jsonObj != null && reentrancyGuard.get() != true) {
-                val api = readApiName(resp)
-                if (!api.isNullOrBlank() && observedApis.add(api) && observedApis.size <= 30) {
-                    FilterEngine.logDiag("看到 MTOP API: $api")
-                }
-                if (MtopJsonFilter.isTargetSearchApi(api) && !processedResponses.containsKey(resp)) {
-                    runWithGuard {
-                        processedResponses[resp] = true
-                        val filterRes = MtopJsonFilter.processRootJson(api ?: "unknown", jsonObj)
-                        if (filterRes.modified) {
-                            writeFieldIfExists(resp, "dataJsonObject", jsonObj)
-                            runCatching {
-                                val bytes = jsonObj.toString().toByteArray(StandardCharsets.UTF_8)
-                                writeFieldIfExists(resp, "bytedata", bytes)
-                            }
-                        }
-                    }
-                }
             }
             res
         }
@@ -158,22 +173,23 @@ class XianyuZolHook : XposedModule() {
             val resp = chain.thisObject
             val rawBytes = res as? ByteArray
             if (resp != null && rawBytes != null && rawBytes.isNotEmpty() && reentrancyGuard.get() != true) {
-                val api = readApiName(resp)
-                if (!api.isNullOrBlank() && observedApis.add(api) && observedApis.size <= 30) {
-                    FilterEngine.logDiag("看到 MTOP API(bytes): $api")
-                }
-                if (MtopJsonFilter.isTargetSearchApi(api) && !processedResponses.containsKey(resp)) {
+                if (!processedResponses.containsKey(resp)) {
                     runWithGuard {
                         val text = String(rawBytes, StandardCharsets.UTF_8)
                         if (!text.contains("resultList")) return@runWithGuard
+                        val api = readApiName(resp) ?: MtopJsonFilter.extractApiFromJsonText(text)
+                        recordObservedApi(api, "getBytedata")
+                        if (!MtopJsonFilter.isTargetSearchApi(api)) return@runWithGuard
                         processedResponses[resp] = true
                         val root = JSONObject(text)
                         val filterRes = MtopJsonFilter.processRootJson(api ?: "unknown", root)
                         if (filterRes.modified && filterRes.filteredJson != null) {
-                            val newBytes = filterRes.filteredJson.toString().toByteArray(StandardCharsets.UTF_8)
+                            val newJsonStr = filterRes.filteredJson.toString()
+                            val newBytes = newJsonStr.toByteArray(StandardCharsets.UTF_8)
                             res = newBytes
                             writeFieldIfExists(resp, "bytedata", newBytes)
                             writeFieldIfExists(resp, "dataJsonObject", filterRes.filteredJson)
+                            syncFastJsonField(resp, newJsonStr)
                         }
                     }
                 }
@@ -181,47 +197,123 @@ class XianyuZolHook : XposedModule() {
             res
         }
 
-        // D. setBytedata(byte[]) before
-        hookedCount += hookAllByName(mtopRespClass, "setBytedata", "xy_zol_set_bytes") { chain ->
-            val argsList = chain.args
+        // D. getDataJsonObject() after
+        hookedCount += hookAllByName(mtopRespClass, "getDataJsonObject", "xy_zol_get_json") { chain ->
+            val res = chain.proceed()
             val resp = chain.thisObject
-            if (resp != null && argsList.isNotEmpty() && reentrancyGuard.get() != true) {
-                val rawBytes = argsList[0] as? ByteArray
-                if (rawBytes != null && rawBytes.isNotEmpty()) {
-                    val api = readApiName(resp)
-                    if (MtopJsonFilter.isTargetSearchApi(api) && !processedResponses.containsKey(resp)) {
-                        var modifiedBytes: ByteArray? = null
-                        runWithGuard {
-                            val text = String(rawBytes, StandardCharsets.UTF_8)
-                            if (!text.contains("resultList")) return@runWithGuard
-                            processedResponses[resp] = true
-                            val root = JSONObject(text)
-                            val filterRes = MtopJsonFilter.processRootJson(api ?: "unknown", root)
-                            if (filterRes.modified && filterRes.filteredJson != null) {
-                                modifiedBytes = filterRes.filteredJson.toString().toByteArray(StandardCharsets.UTF_8)
-                                writeFieldIfExists(resp, "dataJsonObject", filterRes.filteredJson)
-                            }
-                        }
-                        val mb = modifiedBytes
-                        if (mb != null) {
-                            if (argsList.size == 1) {
-                                return@hookAllByName chain.proceed(arrayOf<Any>(mb))
-                            }
-                            val newArgs = arrayOfNulls<Any>(argsList.size)
-                            for (i in argsList.indices) {
-                                newArgs[i] = if (i == 0) mb else argsList[i]
-                            }
-                            return@hookAllByName chain.proceed(newArgs)
+            val jsonObj = res as? JSONObject
+            if (resp != null && jsonObj != null && reentrancyGuard.get() != true) {
+                val api = readApiName(resp) ?: jsonObj.optString("api").takeIf { it.isNotBlank() }
+                recordObservedApi(api, "getDataJsonObject")
+                if (MtopJsonFilter.isTargetSearchApi(api) && !processedResponses.containsKey(resp)) {
+                    runWithGuard {
+                        processedResponses[resp] = true
+                        val filterRes = MtopJsonFilter.processRootJson(api ?: "unknown", jsonObj)
+                        if (filterRes.modified) {
+                            val newJsonStr = jsonObj.toString()
+                            writeFieldIfExists(resp, "dataJsonObject", jsonObj)
+                            writeFieldIfExists(resp, "bytedata", newJsonStr.toByteArray(StandardCharsets.UTF_8))
+                            syncFastJsonField(resp, newJsonStr)
                         }
                     }
                 }
             }
-            chain.proceed()
+            res
+        }
+
+        // E. getOriginFastJsonObject() after — prevents FastJSON callers from ever seeing unfiltered data!
+        hookedCount += hookAllByName(mtopRespClass, "getOriginFastJsonObject", "xy_zol_get_fastjson") { chain ->
+            var res = chain.proceed()
+            val resp = chain.thisObject
+            if (resp != null && res != null && reentrancyGuard.get() != true && !processedResponses.containsKey(resp)) {
+                runWithGuard {
+                    val text = res.toString()
+                    if (!text.contains("resultList")) return@runWithGuard
+                    val api = readApiName(resp) ?: MtopJsonFilter.extractApiFromJsonText(text)
+                    recordObservedApi(api, "getOriginFastJson")
+                    if (!MtopJsonFilter.isTargetSearchApi(api)) return@runWithGuard
+                    processedResponses[resp] = true
+                    val root = JSONObject(text)
+                    val filterRes = MtopJsonFilter.processRootJson(api ?: "unknown", root)
+                    if (filterRes.modified && filterRes.filteredJson != null) {
+                        val newJsonStr = filterRes.filteredJson.toString()
+                        writeFieldIfExists(resp, "dataJsonObject", filterRes.filteredJson)
+                        writeFieldIfExists(resp, "bytedata", newJsonStr.toByteArray(StandardCharsets.UTF_8))
+                        val newFast = parseFastJson(newJsonStr)
+                        if (newFast != null) {
+                            writeFieldIfExists(resp, "originFastJsonObject", newFast)
+                            res = newFast
+                        }
+                    }
+                }
+            }
+            res
+        }
+
+        // F. getData() after (legacy byte[] alias in some MTOP versions)
+        hookedCount += hookAllByName(mtopRespClass, "getData", "xy_zol_get_data") { chain ->
+            var res = chain.proceed()
+            val resp = chain.thisObject
+            val rawBytes = res as? ByteArray
+            if (resp != null && rawBytes != null && rawBytes.isNotEmpty() && reentrancyGuard.get() != true && !processedResponses.containsKey(resp)) {
+                runWithGuard {
+                    val text = String(rawBytes, StandardCharsets.UTF_8)
+                    if (!text.contains("resultList")) return@runWithGuard
+                    val api = readApiName(resp) ?: MtopJsonFilter.extractApiFromJsonText(text)
+                    recordObservedApi(api, "getData")
+                    if (!MtopJsonFilter.isTargetSearchApi(api)) return@runWithGuard
+                    processedResponses[resp] = true
+                    val root = JSONObject(text)
+                    val filterRes = MtopJsonFilter.processRootJson(api ?: "unknown", root)
+                    if (filterRes.modified && filterRes.filteredJson != null) {
+                        val newJsonStr = filterRes.filteredJson.toString()
+                        val newBytes = newJsonStr.toByteArray(StandardCharsets.UTF_8)
+                        res = newBytes
+                        writeFieldIfExists(resp, "bytedata", newBytes)
+                        writeFieldIfExists(resp, "dataJsonObject", filterRes.filteredJson)
+                        syncFastJsonField(resp, newJsonStr)
+                    }
+                }
+            }
+            res
         }
 
         FilterEngine.mtopHookStatus = "API 102 已Hook MtopResponse ($hookedCount 个方法)"
-        FilterEngine.logDiag("发现 MtopResponse，已挂钩 $hookedCount 个方法，类方法数: ${methodNames.size}，含: ${methodNames.take(18).joinToString(",")}")
+        FilterEngine.logDiag("发现 MtopResponse，已挂钩 $hookedCount 个方法（含FastJSON同步），类方法数: ${methodNames.size}")
         log(Log.INFO, TAG, "MtopResponse API 102 拦截器安装完成，count=$hookedCount")
+    }
+
+    private fun resolveFastJsonParser(classLoader: ClassLoader) {
+        if (fastJsonLookupDone) return
+        fastJsonLookupDone = true
+        for (clsName in listOf("com.alibaba.fastjson.JSON", "com.alibaba.fastjson2.JSON")) {
+            val cls = findClassOrNull(clsName, classLoader) ?: continue
+            val m = runCatching { cls.getMethod("parseObject", String::class.java) }.getOrNull()
+            if (m != null) {
+                fastJsonParseMethod = m
+                FilterEngine.logDiag("已定位 FastJSON 解析器: $clsName.parseObject")
+                return
+            }
+        }
+    }
+
+    private fun parseFastJson(jsonStr: String): Any? {
+        val m = fastJsonParseMethod ?: return null
+        return runCatching { m.invoke(null, jsonStr) }.getOrNull()
+    }
+
+    private fun syncFastJsonField(resp: Any, newJsonStr: String) {
+        val existing = readFieldIfExists(resp, "originFastJsonObject") ?: return
+        val parsed = parseFastJson(newJsonStr)
+        if (parsed != null && existing.javaClass.isInstance(parsed)) {
+            writeFieldIfExists(resp, "originFastJsonObject", parsed)
+        }
+    }
+
+    private fun recordObservedApi(api: String?, src: String) {
+        if (!api.isNullOrBlank() && observedApis.add(api) && observedApis.size <= 30) {
+            FilterEngine.logDiag("看到 MTOP API($src): $api")
+        }
     }
 
     private fun hookAllByName(
@@ -260,35 +352,38 @@ class XianyuZolHook : XposedModule() {
 
     private fun safelyProcessResponse(resp: Any, srcTag: String) {
         if (reentrancyGuard.get() == true) return
-        val api = readApiName(resp)
-        if (!api.isNullOrBlank() && observedApis.add(api) && observedApis.size <= 30) {
-            FilterEngine.logDiag("看到 MTOP API($srcTag): $api")
-        }
-        if (!MtopJsonFilter.isTargetSearchApi(api)) return
         if (processedResponses.containsKey(resp)) return
 
         runWithGuard {
             val jsonObj = readFieldIfExists(resp, "dataJsonObject") as? JSONObject
             if (jsonObj != null) {
+                val api = readApiName(resp) ?: jsonObj.optString("api").takeIf { it.isNotBlank() }
+                recordObservedApi(api, srcTag)
+                if (!MtopJsonFilter.isTargetSearchApi(api)) return@runWithGuard
                 processedResponses[resp] = true
                 val res = MtopJsonFilter.processRootJson(api ?: "unknown", jsonObj)
                 if (res.modified) {
+                    val newJsonStr = jsonObj.toString()
                     writeFieldIfExists(resp, "dataJsonObject", jsonObj)
-                    val bytes = jsonObj.toString().toByteArray(StandardCharsets.UTF_8)
-                    writeFieldIfExists(resp, "bytedata", bytes)
+                    writeFieldIfExists(resp, "bytedata", newJsonStr.toByteArray(StandardCharsets.UTF_8))
+                    syncFastJsonField(resp, newJsonStr)
                 }
                 return@runWithGuard
             }
             val rawBytes = readFieldIfExists(resp, "bytedata") as? ByteArray ?: return@runWithGuard
             val text = String(rawBytes, StandardCharsets.UTF_8)
             if (!text.contains("resultList")) return@runWithGuard
+            val api = readApiName(resp) ?: MtopJsonFilter.extractApiFromJsonText(text)
+            recordObservedApi(api, srcTag)
+            if (!MtopJsonFilter.isTargetSearchApi(api)) return@runWithGuard
             processedResponses[resp] = true
             val root = JSONObject(text)
             val res = MtopJsonFilter.processRootJson(api ?: "unknown", root)
             if (res.modified && res.filteredJson != null) {
-                val newBytes = res.filteredJson.toString().toByteArray(StandardCharsets.UTF_8)
-                writeFieldIfExists(resp, "bytedata", newBytes)
+                val newJsonStr = res.filteredJson.toString()
+                writeFieldIfExists(resp, "bytedata", newJsonStr.toByteArray(StandardCharsets.UTF_8))
                 writeFieldIfExists(resp, "dataJsonObject", res.filteredJson)
+                syncFastJsonField(resp, newJsonStr)
             }
         }
     }
@@ -305,7 +400,7 @@ class XianyuZolHook : XposedModule() {
     }
 
     private fun readApiName(resp: Any): String? {
-        return (readFieldIfExists(resp, "api") as? String)?.trim()
+        return (readFieldIfExists(resp, "api") as? String)?.trim()?.takeIf { it.isNotEmpty() }
     }
 
     private fun findFieldRecursive(cls: Class<*>, name: String): Field? {

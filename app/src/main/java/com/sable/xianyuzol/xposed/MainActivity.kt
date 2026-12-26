@@ -69,7 +69,7 @@ class MainActivity : Activity() {
         })
 
         body.addView(TextView(this).apply {
-            text = "版本 2.6.2 · libxposed API 102 · 作用域：com.taobao.idlefish（闲鱼）"
+            text = "版本 2.7.0 · libxposed API 102 · 作用域：com.taobao.idlefish（闲鱼）"
             textSize = 13f
             setTextColor(Color.parseColor("#1677FF"))
             setPadding(0, dp(4), 0, dp(16))
@@ -147,7 +147,7 @@ class MainActivity : Activity() {
             }
         }
         card.addView(TextView(this).apply {
-            text = "启用与优化说明（v2.6.2）"
+            text = "启用与优化说明（v2.7.0）"
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#1F2329"))

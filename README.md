@@ -1,11 +1,11 @@
-# 闲鱼 ZOL 高级筛选（libxposed API 102 模块 v2.6.1）
+# 闲鱼 ZOL 高级筛选（libxposed API 102 模块 v2.7.0）
 
-## v2.6.0 核心优化（基于真实 [17:17:05] 日志定位）
-- **新增「置顶命中（不断流）」显示模式（默认开启）**：解决单页 11 件被价格/ROM/品牌过滤成 1 件后无法下拉翻页的死锁。黑名单 / 推广广告（`isAliMaMaAD`） / 商家 / 鱼小铺 / 严选 / 假货包赔 / 垃圾词 / 排除词**永远硬删除**；符合全部条件的个人商品置顶标 **`[✓]`**，价格或参数不符的个人商品留在下方标 **`[价格低]` / `[价格高]` / `[ROM]` / `[品牌]`**（可随时切回「严格隐藏」或关闭标题前缀）。
-- **排除非搜索结果接口**：跳过 `mtop.taobao.idlemtopsearch.search.discover`、`.suggest`、`.hotword` 等推荐/联想接口，防止污染搜索池与悬浮球计数。
-- **修正过滤优先级**：黑名单 / 推广广告 / 商家 / 鱼小铺 / 假货包赔 / 垃圾词 / 排除词优先于价格与参数检查，避免 `循环商店 ¥1998` 被归类为 `价格过低` 而错过硬删除。
-- **补扫实测新字段**：新增读取 `fishTagCustomParam`、`priceTag`、`probeParamMap` 与 `isAliMaMaAD`。
-- **顶部固定栏新增「清价格」快捷按钮**，悬浮球直观展示 `ZOL ✓1 删2 · 池11/40`。
-
-## v2.6.1 编译修复
-- 修复 `FilterEngine.kt` 中 `buildCapturedItem(...)` 插入 `isAd` 参数后，导致 `loadDemoSamples()` 的位置参数错位（将 `String` 类型的 `sellerSignals` 误传给 `Boolean` 类型的 `isExplicitPersonal`）从而引发 Kotlin `assembleDebug` 编译失败的问题：已将 `isAd` 移至参数末尾，并将 `loadDemoSamples()` 全部改为具名参数调用。
+## v2.7.0 核心修复：彻底杜绝未勾选品牌（小米/苹果/华为）乱入与偶发漏拦
+- **严格主品牌锁定（默认开启「严格只显勾选品牌」）**：
+  - 按「闲鱼官方结构化标签（`Apple/苹果`、`MIUI/小米`、`HUAWEI/华为`、`honor/荣耀` 等）→ 机型库映射 → 标题最靠前品牌」三层判定每件商品的唯一主品牌，杜绝「小米15 Pro 换荣耀出」「苹果16 送OPPO头」这类蹭词混入。
+  - 品牌不符现在列为 **硬删除**（优先于价格/参数检查），即使在「置顶命中（不断流）」模式下，未勾选的小米、苹果、华为也会被**直接删除**，不会再出现在页面下方。
+- **修复 `vivo`/`iQOO` 正则误匹配**：彻底收紧 `X\d{2,3}`、`S\d{2}`、`Z\d+` 导致的误判（此前 `iOS18` 命中 `S18`、`1080x2400` 命中 `x240`、`ALZ00` 命中 `Z00`、`S24` 命中 `S24`）。
+- **同步过滤 `relateResultList`（相关推荐）**：防止搜索结果下方通过推荐流塞进未勾选品牌或商家卡片。
+- **大幅提升 Hook 稳定性**：
+  - `setBytedata` / `getBytedata` / `parseJsonByte` 新增从 JSON 正文回退提取 `"api"`，不再因 `setApi` 调用时序漏拦。
+  - 新增 Hook `getOriginFastJsonObject` 与 `getData`，并在修改响应时同步重建 FastJSON `originFastJsonObject`，杜绝宿主读取未过滤缓存导致忽好忽坏。

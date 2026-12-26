@@ -74,6 +74,13 @@ object MtopJsonFilter {
         RegexOption.IGNORE_CASE
     )
 
+    private val JSON_API_FIELD_REGEX = Regex("\"api\"\\s*:\\s*\"([^\"]{3,120})\"")
+
+    fun extractApiFromJsonText(text: String): String? {
+        val head = if (text.length > 512) text.substring(0, 512) else text
+        return JSON_API_FIELD_REGEX.find(head)?.groupValues?.getOrNull(1)?.trim()
+    }
+
     fun isTargetSearchApi(api: String?): Boolean {
         if (api.isNullOrBlank()) return false
         if (EXCLUDED_API_REGEX.containsMatchIn(api)) return false
@@ -139,7 +146,7 @@ object MtopJsonFilter {
 
             if (!loggedSampleSchema) {
                 loggedSampleSchema = true
-                FilterEngine.logDiag("首条结构: id=${parsed.itemId} ad=${parsed.isAd} pro=${parsed.proSeller} sig=[${parsed.sellerSignals}] pers=${parsed.isExplicitPersonal} meta=${parsed.rawMetaSnapshot.take(220)}")
+                FilterEngine.logDiag("首条结构: id=${parsed.itemId} 品牌=${parsed.primaryBrand ?: "?"} ad=${parsed.isAd} pro=${parsed.proSeller} sig=[${parsed.sellerSignals}] meta=${parsed.rawMetaSnapshot.take(200)}")
             }
 
             itemCardsCount++
@@ -256,9 +263,40 @@ object MtopJsonFilter {
         FilterEngine.lastBatchReasonSummary = reasonText
         FilterEngine.lastApiName = apiName
 
+        // Also filter `relateResultList` (相关推荐) so unselected brands & merchants never sneak in below resultList!
+        var relDropped = 0
+        val relArr = dataObj.optJSONArray("relateResultList")
+        val relLen = relArr?.length() ?: 0
+        if (FilterEngine.state.enabled && relArr != null && relLen > 0 && mode != DisplayMode.MARK_ONLY) {
+            val newRel = JSONArray()
+            for (ri in 0 until relLen) {
+                val rEntry = relArr.opt(ri) ?: continue
+                val rObj = rEntry as? JSONObject
+                val rParsed = if (rObj != null) extractCapturedItem(rObj) else null
+                if (rParsed == null) {
+                    newRel.put(rEntry)
+                    continue
+                }
+                val rReason = FilterEngine.evaluateDropReason(rParsed, dims, ignoreDimId = null, ignoreArea = false)
+                if (rReason == null) {
+                    if (addTitleTag && rObj != null) applyFeedTitlePrefix(rObj, "[✓] ")
+                    newRel.put(rEntry)
+                } else if (mode == DisplayMode.PIN_MATCHED && !FilterEngine.isHardDropReason(rReason)) {
+                    if (addTitleTag && rObj != null) applyFeedTitlePrefix(rObj, "[${FilterEngine.shortReasonLabel(rReason)}] ")
+                    newRel.put(rEntry)
+                } else {
+                    relDropped++
+                }
+            }
+            if (relDropped > 0 || addTitleTag) {
+                dataObj.put("relateResultList", newRel)
+            }
+        }
+
         val modified = FilterEngine.state.enabled && (
             hardDroppedCount > 0 ||
                 softDemotedCount > 0 ||
+                relDropped > 0 ||
                 FilterEngine.state.sortOption != SortOption.DEFAULT ||
                 addTitleTag
             )
@@ -266,8 +304,7 @@ object MtopJsonFilter {
             dataObj.put("resultList", newArr)
         }
 
-        val relLen = dataObj.optJSONArray("relateResultList")?.length() ?: 0
-        val relInfo = if (relLen > 0) " | relate:$relLen" else ""
+        val relInfo = if (relLen > 0) " | 相关推荐:${relLen - relDropped}/$relLen" else ""
         val skipInfo = if (skippedSamples.isNotEmpty()) " | 跳过非商品:${skippedSamples.size}" else ""
         val reasonInfo = if (reasonText.isNotEmpty()) " | 原因: $reasonText" else ""
         FilterEngine.logDiag(

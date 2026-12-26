@@ -34,6 +34,7 @@ data class CapturedItem(
     val rawMetaSnapshot: String = "",
     val rawSearchBase: String,
     val matchedModelName: String?,
+    val primaryBrand: String? = null,
     val enrichedSearchText: String,
     val matched: Boolean,
     val dropReason: String? = null,
@@ -64,6 +65,7 @@ data class FilterState(
     var displayMode: DisplayMode = DisplayMode.PIN_MATCHED,
     var tagTitlesInFeed: Boolean = true,
     var blockAlimamaAd: Boolean = true,
+    var strictBrandOnly: Boolean = true,
     var showFloatingPill: Boolean = true,
     var floatOnlySearchPage: Boolean = false,
     var pillX: Int = -1,
@@ -209,10 +211,10 @@ object FilterEngine {
         val matched = capturedItems.count { it.matched }
         val droppedList = capturedItems.filter { !it.matched }
         val sb = StringBuilder()
-        sb.appendLine("ZOL模块诊断报告 v2.6.2-api102")
+        sb.appendLine("ZOL模块诊断报告 v2.7.0-api102")
         sb.appendLine("Hook: $mtopHookStatus")
         sb.appendLine("API: $lastApiName")
-        sb.appendLine("模式: ${state.displayMode.label} | 标题标注=${state.tagTitlesInFeed} | 屏蔽AD=${state.blockAlimamaAd} | softMatch=${state.smartSoftMatch} | autoEnrich=${state.autoEnrichSpecs}")
+        sb.appendLine("模式: ${state.displayMode.label} | 严格品牌=${state.strictBrandOnly} | 标题标注=${state.tagTitlesInFeed} | 屏蔽AD=${state.blockAlimamaAd} | softMatch=${state.smartSoftMatch}")
         sb.appendLine("本页: 命中 $lastBatchAfter / $lastBatchBefore 件（硬删 $lastBatchHardDropped / 置后 $lastBatchSoftDemoted）| 累计池: 命中 $matched / $total 件")
         sb.appendLine("生效条件: ${activeConditionsSummary().ifBlank { "无" }}")
         sb.appendLine("净化开关: ${state.enabledJunkRuleIds.joinToString(",")}")
@@ -220,7 +222,7 @@ object FilterEngine {
         sb.appendLine("累计池过滤原因: ${lastReasonSummary.ifBlank { "无" }}")
         sb.appendLine("被过滤样本(前8条):")
         droppedList.take(8).forEach { it ->
-            sb.appendLine("- id=${it.itemId} | ¥${it.price ?: "?"} | area=${it.area} | seller=${it.sellerNick}(${it.sellerId}) | 原因=${it.dropReason} | 标题=${it.title.take(40)} | tags=${it.tags.take(40)} | sig=${it.sellerSignals}")
+            sb.appendLine("- id=${it.itemId} | 品牌=${it.primaryBrand ?: "?"} | ¥${it.price ?: "?"} | 原因=${it.dropReason} | 标题=${it.title.take(36)} | tags=${it.tags.take(36)}")
         }
         return sb.toString()
     }
@@ -234,7 +236,9 @@ object FilterEngine {
             reason == "含市场价标" ||
             reason.startsWith("净化:") ||
             reason.startsWith("排除词:") ||
-            reason == "同卖家去重"
+            reason == "同卖家去重" ||
+            reason.startsWith("品牌不符") ||
+            (state.strictBrandOnly && reason == "参数:手机品牌")
     }
 
     fun shortReasonLabel(reason: String?): String {
@@ -251,6 +255,8 @@ object FilterEngine {
             reason == "必含词不符" -> "缺词"
             reason == "地区不符" -> "地区"
             reason == "无地区信息" -> "无地区"
+            reason.startsWith("品牌不符:") -> reason.removePrefix("品牌不符:").take(4)
+            reason == "品牌不符" -> "非所选品牌"
             reason.startsWith("参数:") -> {
                 val lbl = reason.removePrefix("参数:")
                 when {
@@ -325,6 +331,7 @@ object FilterEngine {
         root.put("displayMode", state.displayMode.name)
         root.put("tagTitlesInFeed", state.tagTitlesInFeed)
         root.put("blockAlimamaAd", state.blockAlimamaAd)
+        root.put("strictBrandOnly", state.strictBrandOnly)
         root.put("showFloatingPill", state.showFloatingPill)
         root.put("floatOnlySearchPage", state.floatOnlySearchPage)
         root.put("pillX", state.pillX)
@@ -377,6 +384,7 @@ object FilterEngine {
         state.displayMode = if (obj.has("displayMode")) runCatching { DisplayMode.valueOf(obj.optString("displayMode", "PIN_MATCHED")) }.getOrDefault(DisplayMode.PIN_MATCHED) else DisplayMode.PIN_MATCHED
         state.tagTitlesInFeed = obj.optBoolean("tagTitlesInFeed", true)
         state.blockAlimamaAd = obj.optBoolean("blockAlimamaAd", true)
+        state.strictBrandOnly = obj.optBoolean("strictBrandOnly", true)
         state.showFloatingPill = obj.optBoolean("showFloatingPill", true)
         state.floatOnlySearchPage = obj.optBoolean("floatOnlySearchPage", false)
         state.pillX = obj.optInt("pillX", -1)
@@ -446,6 +454,84 @@ object FilterEngine {
         importConfigJson(raw)
     }
 
+    // Structured official Xianyu brand tags (e.g. "Apple/苹果", "MIUI/小米", "honor/荣耀", "HUAWEI/华为")
+    private val STRUCTURED_BRAND_TAG_RULES: List<Pair<String, Regex>> = listOf(
+        "苹果" to Regex("Apple/苹果|(?<![a-zA-Z0-9])Apple(?![a-zA-Z0-9])|(?<![a-zA-Z0-9])iPhone(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
+        "红米" to Regex("REDMI/红米|红米|(?<![a-zA-Z0-9])Redmi(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
+        "小米" to Regex("MIUI/小米|Xiaomi/小米|(?<![a-zA-Z0-9])Xiaomi(?![a-zA-Z0-9])|(?<![a-zA-Z0-9])MIUI(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
+        "华为" to Regex("HUAWEI/华为|(?<![a-zA-Z0-9])Huawei(?![a-zA-Z0-9])|华为", RegexOption.IGNORE_CASE),
+        "荣耀" to Regex("honor/荣耀|(?<![a-zA-Z0-9])Honor(?![a-zA-Z0-9])|荣耀", RegexOption.IGNORE_CASE),
+        "iQOO" to Regex("(?<![a-zA-Z0-9])iQOO(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
+        "vivo" to Regex("vivo/维沃|(?<![a-zA-Z0-9])vivo(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
+        "一加" to Regex("OnePlus/一加|(?<![a-zA-Z0-9])OnePlus(?![a-zA-Z0-9])|一加", RegexOption.IGNORE_CASE),
+        "OPPO" to Regex("OPPO/欧珀|(?<![a-zA-Z0-9])OPPO(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
+        "真我" to Regex("realme/真我|(?<![a-zA-Z0-9])realme(?![a-zA-Z0-9])|真我", RegexOption.IGNORE_CASE),
+        "三星" to Regex("Samsung/三星|(?<![a-zA-Z0-9])Samsung(?![a-zA-Z0-9])|三星", RegexOption.IGNORE_CASE),
+        "魅族" to Regex("Meizu/魅族|(?<![a-zA-Z0-9])Meizu(?![a-zA-Z0-9])|魅族", RegexOption.IGNORE_CASE),
+        "努比亚" to Regex("nubia/努比亚|(?<![a-zA-Z0-9])nubia(?![a-zA-Z0-9])|努比亚|红魔", RegexOption.IGNORE_CASE),
+        "Moto" to Regex("Motorola/摩托罗拉|(?<![a-zA-Z0-9])Motorola(?![a-zA-Z0-9])|摩托罗拉|(?<![a-zA-Z0-9])Moto(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
+        "中兴" to Regex("ZTE/中兴|(?<![a-zA-Z0-9])ZTE(?![a-zA-Z0-9])|中兴", RegexOption.IGNORE_CASE),
+        "联想" to Regex("Lenovo/联想|(?<![a-zA-Z0-9])Lenovo(?![a-zA-Z0-9])|联想", RegexOption.IGNORE_CASE),
+        "酷派" to Regex("Coolpad/酷派|(?<![a-zA-Z0-9])Coolpad(?![a-zA-Z0-9])|酷派", RegexOption.IGNORE_CASE),
+        "星芒" to Regex("星芒", RegexOption.IGNORE_CASE)
+    )
+
+    private fun brandFromModelName(modelName: String?): String? {
+        if (modelName.isNullOrBlank()) return null
+        return when {
+            modelName.startsWith("iPhone", true) -> "苹果"
+            modelName.startsWith("红米") -> "红米"
+            modelName.startsWith("小米") -> "小米"
+            modelName.startsWith("华为") -> "华为"
+            modelName.startsWith("荣耀") -> "荣耀"
+            modelName.startsWith("iQOO", true) -> "iQOO"
+            modelName.startsWith("vivo", true) -> "vivo"
+            modelName.startsWith("一加") -> "一加"
+            modelName.startsWith("OPPO", true) -> "OPPO"
+            modelName.startsWith("真我") -> "真我"
+            modelName.startsWith("三星") -> "三星"
+            modelName.startsWith("魅族") -> "魅族"
+            modelName.startsWith("努比亚") -> "努比亚"
+            else -> null
+        }
+    }
+
+    fun detectPrimaryBrand(title: String, tags: String, matchedModelName: String?): String? {
+        // 1. Official structured brand tag from Xianyu (e.g. "MIUI/小米", "Apple/苹果", "honor/荣耀")
+        //    Special case: Redmi listings often carry tag "MIUI/小米" while title starts with "红米/Redmi"
+        var tagBrand: String? = null
+        if (tags.isNotBlank()) {
+            for ((brand, re) in STRUCTURED_BRAND_TAG_RULES) {
+                if (re.containsMatchIn(tags)) {
+                    tagBrand = brand
+                    break
+                }
+            }
+        }
+        if (tagBrand == "小米" && Regex("红米|(?<![a-zA-Z0-9])Redmi(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE).containsMatchIn(title)) {
+            return "红米"
+        }
+        if (tagBrand != null) return tagBrand
+
+        // 2. Canonical matched model brand (matched from title)
+        brandFromModelName(matchedModelName)?.let { return it }
+
+        // 3. Earliest (leftmost) brand match in title ONLY (prevents "小米15换荣耀" or "苹果16送OPPO头" leakage!)
+        val phonePreset = PresetCatalog.presets.find { it.id == "phone" }
+        val brandDim = phonePreset?.dimensions?.find { it.id == "brand" } ?: return null
+        var bestBrand: String? = null
+        var bestIndex = Int.MAX_VALUE
+        for (opt in brandDim.options) {
+            val re = safeRegex(opt.pattern) ?: continue
+            val m = re.find(title)
+            if (m != null && m.range.first < bestIndex) {
+                bestIndex = m.range.first
+                bestBrand = opt.label
+            }
+        }
+        return bestBrand
+    }
+
     private fun safeRegex(pattern: String): Regex? {
         return try {
             Regex(pattern, RegexOption.IGNORE_CASE)
@@ -478,6 +564,7 @@ object FilterEngine {
             null
         }
         val enriched = if (matchedSpec != null) "$rawBase ${matchedSpec.specText}".lowercase() else rawBase.lowercase()
+        val primaryBrand = detectPrimaryBrand(title, tags, matchedSpec?.canonicalName)
         val temp = CapturedItem(
             itemId = itemId,
             title = title,
@@ -496,6 +583,7 @@ object FilterEngine {
             rawMetaSnapshot = rawMetaSnapshot,
             rawSearchBase = rawBase,
             matchedModelName = matchedSpec?.canonicalName,
+            primaryBrand = primaryBrand,
             enrichedSearchText = enriched,
             matched = true
         )
@@ -552,6 +640,16 @@ object FilterEngine {
             if (text.contains(token.lowercase())) return "排除词:$token"
         }
 
+        // 1.5 HARD BRAND CHECK (before soft price/want checks so unselected brands NEVER survive into soft-demoted list!)
+        if (ignoreDimId != "brand" && state.presetId == "phone" && state.strictBrandOnly) {
+            val selectedBrands = state.dimSelections["brand"].orEmpty()
+            if (selectedBrands.isNotEmpty()) {
+                val pBrand = item.primaryBrand
+                if (pBrand == null) return "品牌不符:未知"
+                if (!selectedBrands.contains(pBrand)) return "品牌不符:$pBrand"
+            }
+        }
+
         // 2. SOFT CRITERIA checks (removed in HIDE_ALL, demoted below matches in PIN_MATCHED!)
         val pMin = state.priceMin.toDoubleOrNull()
         val pMax = state.priceMax.toDoubleOrNull()
@@ -592,8 +690,20 @@ object FilterEngine {
             val selected = state.dimSelections[dim.id].orEmpty()
             if (selected.isEmpty()) continue
             val logic = state.dimLogics[dim.id] ?: dim.defaultLogic
-            val optMap = dim.options.associate { it.label to it.pattern }
 
+            // Strict primary-brand enforcement for phone preset: NEVER allow unselected brands (小米/苹果/华为) to sneak in!
+            if (dim.id == "brand" && state.presetId == "phone" && state.strictBrandOnly) {
+                val pBrand = item.primaryBrand
+                if (pBrand == null) {
+                    return "品牌不符:未知"
+                }
+                if (!selected.contains(pBrand)) {
+                    return "品牌不符:$pBrand"
+                }
+                continue
+            }
+
+            val optMap = dim.options.associate { it.label to it.pattern }
             val hitSelected = if (logic == MatchLogic.AND) {
                 selected.all { lbl ->
                     val re = optMap[lbl]?.let { safeRegex(it) }
@@ -656,8 +766,10 @@ object FilterEngine {
                 null
             }
             val enriched = if (matchedSpec != null) "${it.rawSearchBase} ${matchedSpec.specText}".lowercase() else it.rawSearchBase.lowercase()
+            val pBrand = detectPrimaryBrand(it.title, it.tags, matchedSpec?.canonicalName)
             val refreshed = it.copy(
                 matchedModelName = matchedSpec?.canonicalName,
+                primaryBrand = pBrand,
                 enrichedSearchText = enriched
             )
             val reason = evaluateDropReason(refreshed, dims, ignoreDimId = null, ignoreArea = false)
@@ -675,9 +787,17 @@ object FilterEngine {
         onDataChanged?.invoke()
     }
 
-    fun countOptionHits(dim: FilterDimension, optPattern: String): Int {
-        val re = safeRegex(optPattern) ?: return 0
+    fun countOptionHits(dim: FilterDimension, optLabel: String, optPattern: String): Int {
         val dims = getActivePreset().dimensions
+        if (dim.id == "brand" && state.presetId == "phone" && state.strictBrandOnly) {
+            var count = 0
+            for (item in capturedItems) {
+                if (!matchesItem(item, dims, ignoreDimId = dim.id, ignoreArea = false)) continue
+                if (item.primaryBrand == optLabel) count++
+            }
+            return count
+        }
+        val re = safeRegex(optPattern) ?: return 0
         var count = 0
         for (item in capturedItems) {
             if (!matchesItem(item, dims, ignoreDimId = dim.id, ignoreArea = false)) continue
