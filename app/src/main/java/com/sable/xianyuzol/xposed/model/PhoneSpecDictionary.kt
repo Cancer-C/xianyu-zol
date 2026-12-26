@@ -9,6 +9,91 @@ data class PhoneModelSpec(
 object PhoneSpecDictionary {
     val models: List<PhoneModelSpec> = listOf(
         PhoneModelSpec(
+            canonicalName = "荣耀 WIN RT",
+            regex = Regex("(?:荣耀|HONOR)?\\s*WIN\\s*RT(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
+            specText = "荣耀 2025年 安卓Android MagicOS 高通CPU 骁龙 8 Elite 游戏 快充 5G 三防 5000万像素 10000mAh 直面屏 185Hz 2K 6.83英寸 OLED 100W 61w-100w 屏幕指纹 超声波指纹 八核 双扬声器 光学防抖 DC调光 支持HDR技术 8.3mm 225g 支持蓝牙 支持NFC 红外遥控 USB Type-C接口 双卡 IP68等级"
+        ),
+        PhoneModelSpec(
+            canonicalName = "荣耀 WIN",
+            regex = Regex("(?:荣耀|HONOR)?\\s*WIN(?!\\s*RT)(?!\\s*平板)(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
+            specText = "荣耀 2025年 安卓Android MagicOS 高通CPU 骁龙 8 Elite Gen5 游戏 快充 5G 10000mAh 直面屏 185Hz OLED LPDDR5X UFS 4.0 八核 双扬声器 229g 支持蓝牙 支持NFC USB Type-C接口 双卡"
+        ),
+        PhoneModelSpec(
+            canonicalName = "小米 17 Pro Max",
+            regex = Regex("(?:小米|Xiaomi|Mi)\\s*17\\s*Pro\\s*Max(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
+            specText = "小米 2025年 安卓Android 澎湃OS 高通CPU 骁龙 8 Elite Gen5 拍照 徕卡 AI 快充 5G 5000万像素 6.9英寸 OLED 无线充电 LPDDR5X UFS 4.0 八核 双扬声器 三摄像头 光学防抖 支持蓝牙 支持NFC 红外遥控 USB Type-C接口 双卡"
+        ),
+        PhoneModelSpec(
+            canonicalName = "小米 17 Pro",
+            regex = Regex("(?:小米|Xiaomi|Mi)\\s*17\\s*Pro(?!\\s*Max)(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
+            specText = "小米 2025年 安卓Android 澎湃OS 高通CPU 骁龙 8 Elite Gen5 拍照 徕卡 AI 快充 5G 5000万像素 6300mAh 直面屏 6.3英寸 OLED 100W 61w-100w 无线充电 LPDDR5X UFS 4.0 八核 双扬声器 三摄像头 光学防抖 支持蓝牙 支持NFC 红外遥控 USB Type-C接口 双卡"
+        ),
+        PhoneModelSpec(
+            canonicalName = "小米 17",
+            regex = Regex("(?:小米|Xiaomi|Mi)\\s*17(?!\\s*(?:Pro|Ultra|Max))(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
+            specText = "小米 2025年 安卓Android 澎湃OS 高通CPU 骁龙 8 Elite Gen5 拍照 徕卡 AI 快充 5G 三防 5000万像素 7000mAh 直面屏 120Hz 2K 6.3英寸 OLED 100W 61w-100w 无线充电 LPDDR5X UFS 4.0 八核 双扬声器 三摄像头 光学防抖 8.06mm 191g 支持蓝牙 支持NFC 红外遥控 USB Type-C接口 双卡 IP68等级"
+        ),
+        PhoneModelSpec(
+            canonicalName = "红米 K90 Pro Max",
+            regex = Regex("(?:红米|Redmi)\\s*K90\\s*Pro\\s*Max(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
+            specText = "红米 2025年 安卓Android 澎湃OS 高通CPU 骁龙 8 Elite Gen5 游戏 快充 5G 三防 5000万像素 7560mAh 直面屏 2K 6.9英寸 OLED 100W 61w-100w 无线充电 屏幕指纹 超声波指纹 LPDDR5X UFS 4.0 八核 双扬声器 三摄像头 光学防抖 支持蓝牙 支持NFC 红外遥控 USB Type-C接口 双卡 IP68等级"
+        ),
+        PhoneModelSpec(
+            canonicalName = "红米 K90",
+            regex = Regex("(?:红米|Redmi)\\s*K90(?!\\s*(?:Pro|至尊|Ultra))(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
+            specText = "红米 2025年 安卓Android 澎湃OS 高通CPU 骁龙 8 Elite 游戏 快充 5G 三防 5000万像素 7100mAh 直面屏 120Hz 6.59英寸 OLED 100W 61w-100w 屏幕指纹 超声波指纹 LPDDR5X UFS 4.0 八核 双扬声器 三摄像头 光学防抖 DC调光 支持蓝牙 支持NFC 红外遥控 USB Type-C接口 双卡 IP68等级"
+        ),
+        PhoneModelSpec(
+            canonicalName = "iPhone 17 Pro Max",
+            regex = Regex("(?:iPhone|苹果)\\s*17\\s*Pro\\s*Max(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
+            specText = "苹果 2025年 苹果iOS 苹果A19/A18 拍照 AI 5G 4800万像素 5000mAh 直面屏 120Hz 6.9英寸 OLED 无线充电 面部识别 双扬声器 三摄像头 光学防抖 超瓷晶 支持HDR技术 支持蓝牙 支持NFC USB Type-C接口 双卡"
+        ),
+        PhoneModelSpec(
+            canonicalName = "iPhone 17 Pro",
+            regex = Regex("(?:iPhone|苹果)\\s*17\\s*Pro(?!\\s*Max)(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
+            specText = "苹果 2025年 苹果iOS 苹果A19/A18 拍照 AI 5G 4800万像素 直面屏 120Hz 6.3英寸 OLED 40w 20w-40w 无线充电 面部识别 双扬声器 三摄像头 光学防抖 超瓷晶 支持HDR技术 460ppi 8.75mm 204g 支持蓝牙 支持NFC USB Type-C接口 双卡"
+        ),
+        PhoneModelSpec(
+            canonicalName = "华为 Mate 80",
+            regex = Regex("(?:华为|HUAWEI)?\\s*Mate\\s*80(?!\\s*(?:Pro|RS))(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
+            specText = "华为 2025年 HarmonyOS 麒麟9010/9020 拍照 商务 快充 5G 5000万像素 5750mAh 6.75英寸 OLED 66W 61w-100w 无线充电 八核 四摄像头 光学防抖 支持蓝牙 支持NFC USB Type-C接口 双卡"
+        ),
+        PhoneModelSpec(
+            canonicalName = "荣耀 Magic 8",
+            regex = Regex("(?:荣耀|HONOR)?\\s*Magic\\s*8(?!\\s*(?:Pro|RSR))(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
+            specText = "荣耀 2025年 安卓Android MagicOS 高通CPU 骁龙 8 Elite Gen5 拍照 AI 快充 5G 7000mAh 直面屏 6.58英寸 OLED LTPO 90W 61w-100w 无线充电 7.95mm 205g 支持蓝牙 支持NFC 红外遥控 USB Type-C接口 双卡"
+        ),
+        PhoneModelSpec(
+            canonicalName = "iQOO 15",
+            regex = Regex("iQOO\\s*15(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
+            specText = "iQOO 2025年 安卓Android OriginOS 高通CPU 骁龙 8 Elite Gen5 游戏 快充 5G 7000mAh 直面屏 2K OLED 100W 61w-100w 无线充电 支持蓝牙 支持NFC USB Type-C接口 双卡"
+        ),
+        PhoneModelSpec(
+            canonicalName = "一加 15",
+            regex = Regex("(?:一加|OnePlus)\\s*15(?!\\s*T)(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
+            specText = "一加 2025年 安卓Android ColorOS 高通CPU 骁龙 8 Elite Gen5 游戏 快充 5G 8.1mm 211g 支持蓝牙 支持NFC USB Type-C接口 双卡"
+        ),
+        PhoneModelSpec(
+            canonicalName = "OPPO Find X9 Pro",
+            regex = Regex("(?:OPPO\\s*)?Find\\s*X9\\s*Pro(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
+            specText = "OPPO 2025年 安卓Android ColorOS 天玑9400/9500 拍照 哈苏 AI 快充 5G 7500mAh 80W 61w-100w 无线充电 8.25mm 224g 支持蓝牙 支持NFC USB Type-C接口 双卡"
+        ),
+        PhoneModelSpec(
+            canonicalName = "OPPO Find X9",
+            regex = Regex("(?:OPPO\\s*)?Find\\s*X9(?!\\s*(?:Pro|Ultra))(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
+            specText = "OPPO 2025年 安卓Android ColorOS 天玑9400/9500 拍照 哈苏 AI 快充 5G 7025mAh 6.59英寸 AMOLED 四摄像头 光学防抖 支持蓝牙 支持NFC USB Type-C接口 双卡"
+        ),
+        PhoneModelSpec(
+            canonicalName = "vivo X300 Pro",
+            regex = Regex("vivo\\s*X300\\s*Pro(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
+            specText = "vivo 2025年 安卓Android OriginOS 天玑9400/9500 拍照 蔡司 AI 快充 5G 6510mAh 90W 61w-100w 无线充电 7.99mm 226g 支持蓝牙 支持NFC USB Type-C接口 双卡"
+        ),
+        PhoneModelSpec(
+            canonicalName = "vivo X300",
+            regex = Regex("vivo\\s*X300(?!\\s*(?:Pro|Ultra))(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
+            specText = "vivo 2025年 安卓Android OriginOS 天玑9400/9500 拍照 蔡司 AI 快充 5G 2亿像素及以上 6.31英寸 AMOLED 三摄像头 光学防抖 支持蓝牙 支持NFC USB Type-C接口 双卡"
+        ),
+        PhoneModelSpec(
             canonicalName = "iPhone 16 Pro Max",
             regex = Regex("(?:iPhone|苹果)\\s*16\\s*Pro\\s*Max(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
             specText = "苹果 2024年 苹果iOS 苹果A19/A18 拍照 游戏 AI 快充 5G 三防 4800万像素 4685mAh 直面屏 120Hz 2K 6.9英寸 OLED LTPO 20w-40w 无线充电 面部识别 LPDDR5X 双扬声器 三摄像头 LED补光灯 光学防抖 超瓷晶 杜比视界 支持HDR技术 460ppi 8.25mm 227g WiFi7 支持蓝牙 支持NFC GPS导航 北斗导航 USB Type-C接口 双卡 IP68等级 玻璃后壳"

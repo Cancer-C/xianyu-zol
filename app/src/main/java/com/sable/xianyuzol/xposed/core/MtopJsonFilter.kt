@@ -11,6 +11,10 @@ object MtopJsonFilter {
         RegexOption.IGNORE_CASE
     )
 
+    private val CIRCLE_NOISE_REGEX = Regex(
+        "^.{1,10}圈$|\\d+(?:\\.\\d+)?万?.*在$|^\\d+期0?息$|闲鱼集市"
+    )
+
     private val PROVINCES = listOf(
         "北京", "上海", "天津", "重庆", "河北", "山西", "辽宁", "吉林", "黑龙江",
         "江苏", "浙江", "安徽", "福建", "江西", "山东", "河南", "湖北", "湖南",
@@ -41,6 +45,8 @@ object MtopJsonFilter {
 
         val keptPairs = mutableListOf<Pair<Any, CapturedItem?>>()
         val capturedBatch = mutableListOf<CapturedItem>()
+        val reasonCounts = linkedMapOf<String, Int>()
+        val skippedSamples = mutableListOf<String>()
         var itemCardsCount = 0
         var droppedCount = 0
 
@@ -50,7 +56,12 @@ object MtopJsonFilter {
             val parsed = if (entryObj != null) extractCapturedItem(entryObj) else null
 
             if (parsed == null) {
-                // Non-product card (filter bar, banner, divider): always keep untouched!
+                if (entryObj != null && skippedSamples.size < 2) {
+                    val keys = mutableListOf<String>()
+                    val itKeys = entryObj.keys()
+                    while (itKeys.hasNext() && keys.size < 8) keys.add(itKeys.next())
+                    skippedSamples.add("keys=${keys.joinToString(",")}")
+                }
                 keptPairs.add(rawEntry to null)
                 continue
             }
@@ -63,23 +74,30 @@ object MtopJsonFilter {
                 continue
             }
 
-            var keep = FilterEngine.matchesItem(parsed, dims, ignoreDimId = null, ignoreArea = false)
-            if (keep && FilterEngine.state.dedupSeller) {
+            var dropReason = FilterEngine.evaluateDropReason(parsed, dims, ignoreDimId = null, ignoreArea = false)
+            if (dropReason == null && FilterEngine.state.dedupSeller) {
                 val sk = parsed.sellerId.ifBlank { parsed.sellerNick }
                 if (sk.isNotBlank() && !seenSellers.add(sk)) {
-                    keep = false
+                    dropReason = "同卖家去重"
                 }
             }
 
-            if (keep) {
+            if (dropReason == null) {
                 keptPairs.add(rawEntry to parsed)
             } else {
                 droppedCount++
+                reasonCounts[dropReason] = (reasonCounts[dropReason] ?: 0) + 1
             }
         }
 
+        // Heuristic: detect fresh search if we see a batch of mostly new IDs on non-tiny payload
+        val prevIds = FilterEngine.capturedItems.map { it.itemId }.toSet()
+        val overlapCount = capturedBatch.count { prevIds.contains(it.itemId) }
+        val looksFresh = itemCardsCount >= 6 && prevIds.isNotEmpty() && overlapCount == 0 &&
+            (dataObj.optInt("pageNumber", -1) == 1 || dataObj.optInt("currentPage", -1) == 1 || !dataObj.has("pageNumber"))
+
         if (capturedBatch.isNotEmpty()) {
-            FilterEngine.recordBatch(capturedBatch)
+            FilterEngine.recordBatch(capturedBatch, isFreshSearch = looksFresh)
         }
 
         val sortedKept = if (FilterEngine.state.enabled && FilterEngine.state.sortOption != SortOption.DEFAULT) {
@@ -102,9 +120,18 @@ object MtopJsonFilter {
             newArr.put(entry)
         }
 
+        val afterCount = itemCardsCount - droppedCount
+        val reasonText = reasonCounts.entries
+            .sortedByDescending { it.value }
+            .take(4)
+            .joinToString(" · ") { "${it.key}(${it.value})" }
+
         FilterEngine.totalSeenCount += itemCardsCount
         FilterEngine.totalFilteredOutCount += droppedCount
-        FilterEngine.totalPassedCount += (itemCardsCount - droppedCount)
+        FilterEngine.totalPassedCount += afterCount
+        FilterEngine.lastBatchBefore = itemCardsCount
+        FilterEngine.lastBatchAfter = afterCount
+        if (reasonText.isNotEmpty()) FilterEngine.lastReasonSummary = reasonText
         FilterEngine.lastApiName = apiName
 
         val modified = FilterEngine.state.enabled && (droppedCount > 0 || FilterEngine.state.sortOption != SortOption.DEFAULT)
@@ -112,15 +139,21 @@ object MtopJsonFilter {
             dataObj.put("resultList", newArr)
         }
 
+        val skipInfo = if (skippedSamples.isNotEmpty()) " | 跳过非商品:${skippedSamples.size}" else ""
+        val reasonInfo = if (reasonText.isNotEmpty()) " | 原因: $reasonText" else ""
         FilterEngine.logDiag(
-            "拦截 $apiName: 商品 $itemCardsCount 件 → 放行 ${itemCardsCount - droppedCount} / 过滤 $droppedCount" +
-                if (FilterEngine.state.enabled) "" else "（开关已关，仅记录）"
+            "拦截 $apiName: 商品 $itemCardsCount 件 → 放行 $afterCount / 过滤 $droppedCount$reasonInfo$skipInfo" +
+                (if (FilterEngine.state.enabled) "" else "（开关已关）")
         )
+
+        if (FilterEngine.state.enabled && itemCardsCount >= 3 && afterCount == 0) {
+            FilterEngine.onZeroResultAlert?.invoke(itemCardsCount, reasonText)
+        }
 
         return FilterRunResult(
             modified = modified,
             beforeCount = itemCardsCount,
-            afterCount = itemCardsCount - droppedCount,
+            afterCount = afterCount,
             filteredJson = if (modified) root else null
         )
     }
@@ -132,7 +165,6 @@ object MtopJsonFilter {
         val cpArgs = main?.optJSONObject("clickParam")?.optJSONObject("args")
         val dp = ex?.optJSONObject("detailParams")
 
-        // Item ID
         var itemId = firstNonBlank(
             d.optString("id"),
             ex?.optString("itemId"),
@@ -144,20 +176,23 @@ object MtopJsonFilter {
             itemId = Regex("\\d{6,}").find(itemId)?.value ?: itemId
         }
 
-        // Title
         var title = firstNonBlank(
             ex?.optString("title"),
             dp?.optString("title"),
-            d.optString("title")
+            cpArgs?.optString("title"),
+            d.optString("title"),
+            extractRichTitleText(ex?.opt("richTitle")),
+            extractRichTitleText(ex?.opt("titleList"))
         )
 
-        // Fallback recursive scan if nested differently in newer Xianyu app builds
         if (title.isBlank() || itemId.isBlank()) {
             val bag = mutableMapOf<String, String>()
             collectScalarFields(d, bag, depth = 0, maxDepth = 5)
-            if (title.isBlank()) title = bag["title"].orEmpty()
+            if (title.isBlank()) {
+                title = firstNonBlank(bag["title"], bag["itemTitle"], bag["desc"], bag["summary"])
+            }
             if (itemId.isBlank()) {
-                val candId = bag["itemId"] ?: bag["item_id"] ?: bag["id"] ?: ""
+                val candId = firstNonBlank(bag["itemId"], bag["item_id"], bag["id"], bag["feedId"])
                 itemId = Regex("\\d{6,}").find(candId)?.value ?: ""
             }
         }
@@ -166,34 +201,32 @@ object MtopJsonFilter {
             return null
         }
 
-        // Price
-        var price = parseNumber(cpArgs?.opt("price"))
+        val price = parseNumber(cpArgs?.opt("price"))
             ?: parseNumber(dp?.opt("soldPrice"))
             ?: parseNumber(ex?.opt("priceText"))
             ?: parsePriceFromAny(ex?.opt("price"))
             ?: parseNumber(d.opt("price"))
 
-        // Tags
+        // Clean platform/circle noise tags (e.g., "苹果圈", "21.8万果粉在")
         val tagList = linkedSetOf<String>()
         collectTagTexts(ex?.opt("fishTags"), tagList, 0)
         collectTagTexts(ex?.optJSONObject("userFishShopLabel")?.opt("tagList"), tagList, 0)
         val tagName = cpArgs?.optString("tagname").orEmpty().trim()
-        if (tagName.isNotEmpty() && tagName.length <= 24) tagList.add(tagName)
+        if (tagName.isNotEmpty() && tagName.length <= 24 && !CIRCLE_NOISE_REGEX.containsMatchIn(tagName)) {
+            tagList.add(tagName)
+        }
         val tagsText = tagList.joinToString(" ")
 
-        // Want count
         var wantCount = parseNumber(cpArgs?.opt("wantNum"))?.toInt()
         if (wantCount == null) {
             wantCount = extractWantCount(tagsText) ?: extractWantCount(dp?.toString())
         }
 
-        // Area
         var area = firstNonBlank(ex?.optString("area"), cpArgs?.optString("area"), d.optString("area"))
         if (area.isBlank()) {
             area = PROVINCES.firstOrNull { tagsText.contains(it) || title.contains(it) } ?: ""
         }
 
-        // Seller
         val sellerNick = firstNonBlank(
             ex?.optString("userNickName"),
             dp?.optString("userNick"),
@@ -223,6 +256,26 @@ object MtopJsonFilter {
             freeShip = freeShip,
             proSeller = proSeller
         )
+    }
+
+    private fun extractRichTitleText(node: Any?): String {
+        if (node == null) return ""
+        return when (node) {
+            is String -> node.trim()
+            is JSONArray -> {
+                val sb = StringBuilder()
+                for (i in 0 until node.length()) {
+                    val part = extractRichTitleText(node.opt(i))
+                    if (part.isNotEmpty()) {
+                        if (sb.isNotEmpty()) sb.append(' ')
+                        sb.append(part)
+                    }
+                }
+                sb.toString().trim()
+            }
+            is JSONObject -> firstNonBlank(node.optString("text"), node.optString("content"), node.optString("value"))
+            else -> ""
+        }
     }
 
     private fun firstNonBlank(vararg values: String?): String {
@@ -271,7 +324,9 @@ object MtopJsonFilter {
         when (node) {
             is String -> {
                 val s = node.trim()
-                if (s.isNotEmpty() && s.length <= 24) out.add(s)
+                if (s.isNotEmpty() && s.length <= 24 && !CIRCLE_NOISE_REGEX.containsMatchIn(s)) {
+                    out.add(s)
+                }
             }
             is JSONArray -> {
                 for (i in 0 until node.length()) collectTagTexts(node.opt(i), out, depth + 1)

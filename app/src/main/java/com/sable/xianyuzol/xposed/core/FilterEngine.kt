@@ -30,6 +30,7 @@ data class CapturedItem(
     val matchedModelName: String?,
     val enrichedSearchText: String,
     val matched: Boolean,
+    val dropReason: String? = null,
     val capturedAt: Long = System.currentTimeMillis()
 )
 
@@ -49,6 +50,8 @@ data class FilterState(
     var onlyPersonal: Boolean = false,
     var dedupSeller: Boolean = false,
     var autoEnrichSpecs: Boolean = true,
+    var smartSoftMatch: Boolean = true, // 未标注该项参数时保留，不误杀简略标题
+    var autoResetPoolOnNewSearch: Boolean = true,
     var sortOption: SortOption = SortOption.DEFAULT,
     var showFloatingPill: Boolean = true,
     var floatOnlySearchPage: Boolean = false,
@@ -56,13 +59,18 @@ data class FilterState(
     var pillY: Int = -1,
     val dimSelections: MutableMap<String, MutableSet<String>> = linkedMapOf(),
     val dimLogics: MutableMap<String, MatchLogic> = linkedMapOf(),
-    val blockedSellers: MutableMap<String, String> = linkedMapOf(), // sellerKey -> displayName
+    val blockedSellers: MutableMap<String, String> = linkedMapOf(),
     val customDimJsonMap: MutableMap<String, String> = linkedMapOf()
 )
 
 object FilterEngine {
     private const val PREF_NAME = "xy_zol_lsposed_config_v1"
     private const val KEY_CONFIG_JSON = "config_json"
+
+    // Clean benign negated / platform-promo phrases before junk-word checks
+    private val BENIGN_NEGATION_REGEX = Regex(
+        "无进水|没有进水|未进水|没进水|不进水|无暗病|没有暗病|没暗病|无故障|没有故障|非故障机?|无维修|未维修|未拆无?修|无拆无?修|不拆不修|无锁机?|官方回收|平台回收|支持回收|回收补贴|以旧换新|无定金|不需要定金|免定金|主页更多"
+    )
 
     @Volatile
     private var prefs: SharedPreferences? = null
@@ -74,9 +82,13 @@ object FilterEngine {
     @Volatile var totalSeenCount: Int = 0
     @Volatile var totalFilteredOutCount: Int = 0
     @Volatile var totalPassedCount: Int = 0
+    @Volatile var lastBatchBefore: Int = 0
+    @Volatile var lastBatchAfter: Int = 0
+    @Volatile var lastReasonSummary: String = ""
     @Volatile var lastApiName: String = "尚未捕获"
     @Volatile var mtopHookStatus: String = "初始化中"
     @Volatile var onDataChanged: (() -> Unit)? = null
+    @Volatile var onZeroResultAlert: ((Int, String) -> Unit)? = null
 
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.CHINA)
 
@@ -106,6 +118,20 @@ object FilterEngine {
             base.dimensions
         }
         return base.copy(dimensions = dims)
+    }
+
+    fun countActiveConditions(): Int {
+        var c = 0
+        if (state.priceMin.isNotBlank() || state.priceMax.isNotBlank()) c++
+        if (state.wantMin.isNotBlank() || state.wantMax.isNotBlank()) c++
+        if (state.selectedAreas.isNotEmpty()) c++
+        if (state.includeWords.isNotBlank()) c++
+        if (state.excludeWords.isNotBlank()) c++
+        if (state.onlyFreeShip) c++
+        if (state.onlyPersonal) c++
+        if (state.dedupSeller) c++
+        state.dimSelections.values.forEach { if (it.isNotEmpty()) c++ }
+        return c
     }
 
     fun clearConditionsOnly() {
@@ -147,6 +173,8 @@ object FilterEngine {
         root.put("onlyPersonal", state.onlyPersonal)
         root.put("dedupSeller", state.dedupSeller)
         root.put("autoEnrichSpecs", state.autoEnrichSpecs)
+        root.put("smartSoftMatch", state.smartSoftMatch)
+        root.put("autoResetPoolOnNewSearch", state.autoResetPoolOnNewSearch)
         root.put("sortOption", state.sortOption.name)
         root.put("showFloatingPill", state.showFloatingPill)
         root.put("floatOnlySearchPage", state.floatOnlySearchPage)
@@ -192,6 +220,8 @@ object FilterEngine {
         state.onlyPersonal = obj.optBoolean("onlyPersonal", false)
         state.dedupSeller = obj.optBoolean("dedupSeller", false)
         state.autoEnrichSpecs = obj.optBoolean("autoEnrichSpecs", true)
+        state.smartSoftMatch = obj.optBoolean("smartSoftMatch", true)
+        state.autoResetPoolOnNewSearch = obj.optBoolean("autoResetPoolOnNewSearch", true)
         state.sortOption = runCatching { SortOption.valueOf(obj.optString("sortOption", "DEFAULT")) }.getOrDefault(SortOption.DEFAULT)
         state.showFloatingPill = obj.optBoolean("showFloatingPill", true)
         state.floatOnlySearchPage = obj.optBoolean("floatOnlySearchPage", false)
@@ -283,7 +313,12 @@ object FilterEngine {
         proSeller: Boolean
     ): CapturedItem {
         val rawBase = "$title $tags $area $sellerNick"
-        val matchedSpec = if (state.autoEnrichSpecs) PhoneSpecDictionary.matchModel(rawBase) else null
+        // Match model against title first so circle tags (e.g., "苹果圈") never hijack brand/model!
+        val matchedSpec = if (state.autoEnrichSpecs) {
+            PhoneSpecDictionary.matchModel(title) ?: PhoneSpecDictionary.matchModel(rawBase)
+        } else {
+            null
+        }
         val enriched = if (matchedSpec != null) "$rawBase ${matchedSpec.specText}".lowercase() else rawBase.lowercase()
         val temp = CapturedItem(
             itemId = itemId,
@@ -301,50 +336,54 @@ object FilterEngine {
             enrichedSearchText = enriched,
             matched = true
         )
-        return temp.copy(matched = matchesItem(temp, getActivePreset().dimensions, ignoreDimId = null, ignoreArea = false))
+        val reason = evaluateDropReason(temp, getActivePreset().dimensions, ignoreDimId = null, ignoreArea = false)
+        return temp.copy(matched = reason == null, dropReason = reason)
     }
 
-    fun matchesItem(
+    fun evaluateDropReason(
         item: CapturedItem,
         dimensions: List<FilterDimension>,
         ignoreDimId: String?,
         ignoreArea: Boolean
-    ): Boolean {
-        if (!state.enabled) return true
+    ): String? {
+        if (!state.enabled) return null
 
         if (state.blockedSellers.isNotEmpty()) {
             if ((item.sellerId.isNotBlank() && state.blockedSellers.containsKey(item.sellerId)) ||
                 (item.sellerNick.isNotBlank() && state.blockedSellers.containsKey(item.sellerNick))
             ) {
-                return false
+                return "卖家黑名单"
             }
         }
 
         val pMin = state.priceMin.toDoubleOrNull()
         val pMax = state.priceMax.toDoubleOrNull()
-        if (pMin != null && (item.price == null || item.price < pMin)) return false
-        if (pMax != null && (item.price == null || item.price > pMax)) return false
+        if (pMin != null && item.price != null && item.price < pMin) return "价格过低"
+        if (pMax != null && item.price != null && item.price > pMax) return "价格过高"
+        if ((pMin != null || pMax != null) && item.price == null && !state.smartSoftMatch) return "无价格信息"
 
         val wMin = state.wantMin.toIntOrNull()
         val wMax = state.wantMax.toIntOrNull()
-        if (wMin != null && (item.wantCount == null || item.wantCount < wMin)) return false
-        if (wMax != null && (item.wantCount == null || item.wantCount > wMax)) return false
+        if (wMin != null && item.wantCount != null && item.wantCount < wMin) return "想要过少"
+        if (wMax != null && item.wantCount != null && item.wantCount > wMax) return "想要过多"
+        if ((wMin != null || wMax != null) && item.wantCount == null && !state.smartSoftMatch) return "无想要数"
 
-        if (state.onlyFreeShip && !item.freeShip) return false
-        if (state.onlyPersonal && item.proSeller) return false
+        if (state.onlyFreeShip && !item.freeShip) return "非包邮"
+        if (state.onlyPersonal && item.proSeller) return "疑似商家"
 
         val text = if (state.autoEnrichSpecs) item.enrichedSearchText else item.rawSearchBase.lowercase()
+        val junkSafeText = BENIGN_NEGATION_REGEX.replace(item.rawSearchBase, " ").lowercase()
 
         for (rule in PresetCatalog.junkRules) {
             if (state.enabledJunkRuleIds.contains(rule.id)) {
                 val re = safeRegex(rule.pattern)
-                if (re != null && re.containsMatchIn(text)) return false
+                if (re != null && re.containsMatchIn(junkSafeText)) return "净化:${rule.label}"
             }
         }
 
         val excludeTokens = state.excludeWords.split(Regex("[,，|;\\s]+")).filter { it.isNotBlank() }
         for (token in excludeTokens) {
-            if (text.contains(token.lowercase())) return false
+            if (text.contains(token.lowercase())) return "排除词:$token"
         }
 
         val includeTokens = state.includeWords.split(Regex("[,，|;\\s]+")).filter { it.isNotBlank() }
@@ -354,11 +393,16 @@ object FilterEngine {
             } else {
                 includeTokens.any { text.contains(it.lowercase()) }
             }
-            if (!hit) return false
+            if (!hit) return "必含词不符"
         }
 
         if (!ignoreArea && state.selectedAreas.isNotEmpty()) {
-            if (state.selectedAreas.none { item.area.contains(it) }) return false
+            val hasArea = item.area.isNotBlank()
+            if (hasArea) {
+                if (state.selectedAreas.none { item.area.contains(it) }) return "地区不符"
+            } else if (!state.smartSoftMatch) {
+                return "无地区信息"
+            }
         }
 
         for (dim in dimensions) {
@@ -367,7 +411,8 @@ object FilterEngine {
             if (selected.isEmpty()) continue
             val logic = state.dimLogics[dim.id] ?: dim.defaultLogic
             val optMap = dim.options.associate { it.label to it.pattern }
-            val hit = if (logic == MatchLogic.AND) {
+
+            val hitSelected = if (logic == MatchLogic.AND) {
                 selected.all { lbl ->
                     val re = optMap[lbl]?.let { safeRegex(it) }
                     re != null && re.containsMatchIn(text)
@@ -378,14 +423,36 @@ object FilterEngine {
                     re != null && re.containsMatchIn(text)
                 }
             }
-            if (!hit) return false
+            if (!hitSelected) {
+                // Soft-match mode: if seller never wrote ANY option from this dimension (sparse title), keep it!
+                if (state.smartSoftMatch && dim.id != "brand") {
+                    val mentionsAnyOptionInDim = dim.options.any { opt ->
+                        val re = safeRegex(opt.pattern)
+                        re != null && re.containsMatchIn(text)
+                    }
+                    if (!mentionsAnyOptionInDim) continue
+                }
+                return "参数:${dim.label}"
+            }
         }
 
-        return true
+        return null
     }
 
-    fun recordBatch(items: List<CapturedItem>) {
+    fun matchesItem(
+        item: CapturedItem,
+        dimensions: List<FilterDimension>,
+        ignoreDimId: String?,
+        ignoreArea: Boolean
+    ): Boolean {
+        return evaluateDropReason(item, dimensions, ignoreDimId, ignoreArea) == null
+    }
+
+    fun recordBatch(items: List<CapturedItem>, isFreshSearch: Boolean = false) {
         if (items.isEmpty()) return
+        if (isFreshSearch && state.autoResetPoolOnNewSearch) {
+            capturedItems.clear()
+        }
         val existingMap = LinkedHashMap<String, CapturedItem>()
         for (old in capturedItems) existingMap[old.itemId] = old
         for (newItem in items) existingMap[newItem.itemId] = newItem
@@ -400,17 +467,30 @@ object FilterEngine {
     fun reEvaluateCapturedPool() {
         val dims = getActivePreset().dimensions
         val updated = ArrayList<CapturedItem>(capturedItems.size)
+        val reasonCounts = linkedMapOf<String, Int>()
         for (it in capturedItems) {
-            val matchedSpec = if (state.autoEnrichSpecs) PhoneSpecDictionary.matchModel(it.rawSearchBase) else null
+            val matchedSpec = if (state.autoEnrichSpecs) {
+                PhoneSpecDictionary.matchModel(it.title) ?: PhoneSpecDictionary.matchModel(it.rawSearchBase)
+            } else {
+                null
+            }
             val enriched = if (matchedSpec != null) "${it.rawSearchBase} ${matchedSpec.specText}".lowercase() else it.rawSearchBase.lowercase()
             val refreshed = it.copy(
                 matchedModelName = matchedSpec?.canonicalName,
                 enrichedSearchText = enriched
             )
-            updated.add(refreshed.copy(matched = matchesItem(refreshed, dims, ignoreDimId = null, ignoreArea = false)))
+            val reason = evaluateDropReason(refreshed, dims, ignoreDimId = null, ignoreArea = false)
+            if (reason != null) {
+                reasonCounts[reason] = (reasonCounts[reason] ?: 0) + 1
+            }
+            updated.add(refreshed.copy(matched = reason == null, dropReason = reason))
         }
         capturedItems.clear()
         capturedItems.addAll(updated)
+        lastReasonSummary = reasonCounts.entries
+            .sortedByDescending { it.value }
+            .take(5)
+            .joinToString(" · ") { "${it.key}(${it.value})" }
         onDataChanged?.invoke()
     }
 
@@ -457,14 +537,15 @@ object FilterEngine {
 
     fun loadDemoSamples() {
         val samples = listOf(
-            buildCapturedItem("9001012", "99新 小米15 Pro 16+512 仅拆封自用 无磕碰划痕 杭州面交", 3780.0, 41, "浙江杭州", "西湖个人闲置", "seller_xh_mi15", "包邮 99新", true, false),
+            buildCapturedItem("9001020", "荣耀winRT，在保，白色，", 2499.0, 12, "浙江杭州", "杭州个人出", "seller_winrt", "包邮 在保", true, false),
+            buildCapturedItem("9001012", "99新 小米15 Pro 16+512 仅拆封自用 无暗病无进水 杭州面交", 3780.0, 41, "浙江杭州", "西湖个人闲置", "seller_xh_mi15", "包邮 99新 官方回收补贴", true, false),
             buildCapturedItem("9001013", "95新 iPhone 16 Pro Max 256G 沙漠钛金 电池99% 国行在保", 7850.0, 62, "广东广州", "天河果粉出", "seller_ip16pm", "包邮 95新 验货宝", true, false),
-            buildCapturedItem("9001009", "95新 2024年 一加13 24GB 1TB 素皮后壳 轻微使用痕迹", 4250.0, 19, "广东深圳", "深圳个人数码", "seller_op13", "包邮 95新", true, false),
-            buildCapturedItem("9001010", "8成新 红米 K60 12GB 256GB 明显划痕 备机可冲", 1099.0, 31, "山东济南", "泉城老哥", "seller_k60", "包邮 8成新", true, false),
-            buildCapturedItem("9001011", "全新未拆封 荣耀 Magic 7 16GB 512GB 国行未激活", 4699.0, 24, "湖北武汉", "江城自用未拆", "seller_magic7", "包邮 全新未拆封", true, false),
+            buildCapturedItem("9001009", "95新 一加13 24+1TB 素皮后壳 轻微使用痕迹", 4250.0, 19, "广东深圳", "深圳个人数码", "seller_op13", "包邮 95新", true, false),
+            buildCapturedItem("9001010", "8成新 红米 K60 12+256 明显划痕 备机可冲", 1099.0, 31, "山东济南", "泉城老哥", "seller_k60", "包邮 8成新", true, false),
+            buildCapturedItem("9001011", "全新未拆封 荣耀 Magic 7 16+512 国行未激活", 4699.0, 24, "湖北武汉", "江城自用未拆", "seller_magic7", "包邮 全新未拆封", true, false),
             buildCapturedItem("9001003", "高价回收 华为 Mate 70 Pro 小米15 Pro 上门回收", 100.0, 2, "广东深圳", "华强北回收中心", "seller_recycle", "回收", false, true)
         )
-        recordBatch(samples)
-        logDiag("已载入 ${samples.size} 条本地演示样本用于测试筛选矩阵")
+        recordBatch(samples, isFreshSearch = true)
+        logDiag("已载入 ${samples.size} 条本地演示样本（含荣耀winRT短标题）")
     }
 }

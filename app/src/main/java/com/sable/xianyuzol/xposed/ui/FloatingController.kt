@@ -70,6 +70,20 @@ object FloatingController {
                 }
             }
         }
+        FilterEngine.onZeroResultAlert = { beforeCnt, reason ->
+            currentActivityRef?.get()?.runOnUiThread {
+                currentActivityRef?.get()?.let { act ->
+                    if (!act.isFinishing && !act.isDestroyed) {
+                        val suffix = if (reason.isNotBlank()) "（主要原因: $reason）" else ""
+                        Toast.makeText(
+                            act,
+                            "ZOL筛选：本页 $beforeCnt 件全被过滤$suffix，点悬浮球查看或清空条件",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
+        }
     }
 
     fun onActivityPaused(activity: Activity) {
@@ -518,11 +532,21 @@ object FloatingController {
 
             // Summary + Preset switcher card
             val topCard = makeCard()
+            val activeCondCnt = FilterEngine.countActiveConditions()
             topCard.addView(TextView(activity).apply {
-                text = "当前池命中 $matchedCnt / $totalPool 件  ·  累计拦截 ${FilterEngine.totalFilteredOutCount} 件  ·  API: ${FilterEngine.lastApiName}"
-                textSize = 11f
-                setTextColor(TEXT_MUTED)
+                text = "命中 $matchedCnt / $totalPool 件 · 已选条件 $activeCondCnt 项 · 累计拦截 ${FilterEngine.totalFilteredOutCount} 件"
+                textSize = 11.5f
+                typeface = if (matchedCnt == 0 && totalPool > 0) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                setTextColor(if (matchedCnt == 0 && totalPool > 0) DANGER_RED else TEXT_MUTED)
             })
+            if (FilterEngine.lastReasonSummary.isNotBlank()) {
+                topCard.addView(TextView(activity).apply {
+                    text = "过滤原因: ${FilterEngine.lastReasonSummary}"
+                    textSize = 11f
+                    setTextColor(Color.parseColor("#B45309"))
+                    setPadding(0, dp(3), 0, 0)
+                })
+            }
             val presetScroll = HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled = false }
             val presetRow = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -764,9 +788,17 @@ object FloatingController {
                 FilterEngine.state.dedupSeller = !FilterEngine.state.dedupSeller
                 FilterEngine.saveToPrefs(); FilterEngine.reEvaluateCapturedPool(); renderAll()
             })
-            guardChips.add(makeChip("机型参数自动补全(63款)", active = FilterEngine.state.autoEnrichSpecs) {
+            guardChips.add(makeChip("机型参数自动补全(80款)", active = FilterEngine.state.autoEnrichSpecs) {
                 FilterEngine.state.autoEnrichSpecs = !FilterEngine.state.autoEnrichSpecs
                 FilterEngine.saveToPrefs(); FilterEngine.reEvaluateCapturedPool(); renderAll()
+            })
+            guardChips.add(makeChip("宽松模式(未标参数保留)", active = FilterEngine.state.smartSoftMatch) {
+                FilterEngine.state.smartSoftMatch = !FilterEngine.state.smartSoftMatch
+                FilterEngine.saveToPrefs(); FilterEngine.reEvaluateCapturedPool(); renderAll()
+            })
+            guardChips.add(makeChip("新搜索自动清空旧池", active = FilterEngine.state.autoResetPoolOnNewSearch) {
+                FilterEngine.state.autoResetPoolOnNewSearch = !FilterEngine.state.autoResetPoolOnNewSearch
+                FilterEngine.saveToPrefs(); renderAll()
             })
             guardCard.addView(makeChipRow(guardChips))
             contentHost.addView(guardCard)
@@ -891,7 +923,8 @@ object FloatingController {
             if (matched.isEmpty()) {
                 val empty = makeCard()
                 empty.addView(TextView(activity).apply {
-                    text = "暂无匹配商品。\n在闲鱼发起一次搜索并下滑浏览，或点击上方「载入演示样本」体验 46 项参数筛选。"
+                    val reasonHint = if (FilterEngine.lastReasonSummary.isNotBlank()) "\n过滤原因：${FilterEngine.lastReasonSummary}" else ""
+                    text = "暂无匹配商品（当前池 ${FilterEngine.capturedItems.size} 件，生效条件 ${FilterEngine.countActiveConditions()} 项）。$reasonHint\n建议先点左下角「清空条件」或开启「宽松模式(未标参数保留)」。"
                     textSize = 12.5f
                     setTextColor(TEXT_MUTED)
                     gravity = Gravity.CENTER
@@ -1022,6 +1055,12 @@ object FloatingController {
                 }
             }
             cfgCard.addView(onlySearchSwitch)
+            cfgCard.addView(TextView(activity).apply {
+                text = "桌面图标隐藏开关：请前往 LSPosed 管理器 → 本模块 →「设置」中关闭「在桌面显示模块图标」。"
+                textSize = 11f
+                setTextColor(TEXT_MUTED)
+                setPadding(0, dp(4), 0, 0)
+            })
 
             val cfgChips = listOf(
                 makeChip("复制配置JSON", active = false) {

@@ -49,9 +49,9 @@ data class JunkRule(
 
 object PresetCatalog {
     val junkRules: List<JunkRule> = listOf(
-        JunkRule("wanted", "屏蔽求购/回收", "求购|收一台|高价收|回收|上门收|收购"),
+        JunkRule("wanted", "屏蔽求购/回收", "求购|收一台|高价收|上门回收|上门收|专业回收|长期回收|收购"),
         JunkRule("rent", "屏蔽出租/租赁", "出租|租赁|日租|月租|免押金租|仅租"),
-        JunkRule("deposit", "屏蔽定金/引流", "定金|订金|补差价|链接拍|勿拍|私信改价|加微|加V|联系方式|看主页"),
+        JunkRule("deposit", "屏蔽定金/引流", "仅定金|定金链接|订金链接|补差价|勿拍|私信改价|加微信|加微|加V|看主页联系"),
         JunkRule("broken", "屏蔽坏件/维修", "尸体|坏件|故障机|不开机|进水|零件机|配件机|仅维修|修不好|报废|暗病|锁机|ID锁|监管锁"),
         JunkRule("accessory", "屏蔽空盒/膜壳", "空盒|空箱|包装盒|说明书|模型|展示机|机模|手机壳|保护壳|钢化膜|贴纸|充电线|支架|散热器|键盘膜")
     )
@@ -95,7 +95,7 @@ object PresetCatalog {
                     FilterOptionItem("OPPO", "\\bOPPO\\b|Find\\s*[XN]|Reno\\s*\\d+"),
                     FilterOptionItem("苹果", "苹果|iPhone|iPad|iphone|ipad"),
                     FilterOptionItem("三星", "三星|Samsung|Galaxy|S2\\d|Fold|Flip"),
-                    FilterOptionItem("荣耀", "荣耀|Honor|Magic\\s*\\d+"),
+                    FilterOptionItem("荣耀", "荣耀|Honor|Magic\\s*\\d+|WIN\\s*RT"),
                     FilterOptionItem("iQOO", "iQOO|Neo\\s*\\d+|Z\\d+"),
                     FilterOptionItem("小米", "小米|Xiaomi|(?<![a-zA-Z])Mi\\s*1\\d|MIX|Civi"),
                     FilterOptionItem("一加", "一加|OnePlus|Ace\\s*\\d+"),
@@ -292,6 +292,7 @@ object PresetCatalog {
                 group = "hardware",
                 defaultLogic = MatchLogic.OR,
                 options = listOf(
+                    FilterOptionItem("185Hz", "185\\s*Hz"),
                     FilterOptionItem("165Hz", "165\\s*Hz"),
                     FilterOptionItem("144Hz", "144\\s*Hz"),
                     FilterOptionItem("120Hz", "120\\s*Hz"),
