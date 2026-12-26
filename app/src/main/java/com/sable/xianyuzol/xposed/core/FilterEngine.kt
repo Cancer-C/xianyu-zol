@@ -209,7 +209,7 @@ object FilterEngine {
         val matched = capturedItems.count { it.matched }
         val droppedList = capturedItems.filter { !it.matched }
         val sb = StringBuilder()
-        sb.appendLine("ZOL模块诊断报告 v2.6.1-api102")
+        sb.appendLine("ZOL模块诊断报告 v2.6.2-api102")
         sb.appendLine("Hook: $mtopHookStatus")
         sb.appendLine("API: $lastApiName")
         sb.appendLine("模式: ${state.displayMode.label} | 标题标注=${state.tagTitlesInFeed} | 屏蔽AD=${state.blockAlimamaAd} | softMatch=${state.smartSoftMatch} | autoEnrich=${state.autoEnrichSpecs}")

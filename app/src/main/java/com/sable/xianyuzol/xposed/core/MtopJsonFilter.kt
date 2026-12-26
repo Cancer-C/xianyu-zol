@@ -679,7 +679,7 @@ object MtopJsonFilter {
     }
 
     private fun applyFeedTitlePrefix(entry: JSONObject, prefix: String) {
-        runCatching {
+        try {
             val d = entry.optJSONObject("data") ?: entry
             val main = d.optJSONObject("item")?.optJSONObject("main")
             val ex = main?.optJSONObject("exContent") ?: d.optJSONObject("exContent") ?: return
@@ -712,6 +712,8 @@ object MtopJsonFilter {
                     }
                 }
             }
+        } catch (_: Throwable) {
+            // Ignore title decoration failure on unexpected card layouts
         }
     }
 
