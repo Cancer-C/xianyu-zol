@@ -119,8 +119,12 @@ object MtopJsonFilter {
 
             var dropReason = FilterEngine.evaluateDropReason(parsed, dims, ignoreDimId = null, ignoreArea = false)
             if (dropReason == null && FilterEngine.state.dedupSeller) {
-                val sk = parsed.sellerId.ifBlank { parsed.sellerNick }
-                if (sk.isNotBlank() && !seenSellers.add(sk)) {
+                val sk = when {
+                    FilterEngine.isValidSellerKey(parsed.sellerId) -> parsed.sellerId
+                    FilterEngine.isValidSellerKey(parsed.sellerNick) -> parsed.sellerNick
+                    else -> ""
+                }
+                if (sk.isNotEmpty() && !seenSellers.add(sk)) {
                     dropReason = "同卖家去重"
                 }
             }
@@ -299,13 +303,18 @@ object MtopJsonFilter {
             ex?.optString("userNickName"),
             dp?.optString("userNick"),
             cpArgs?.optString("user_nick"),
-            d.optString("userNick")
+            d.optString("userNick"),
+            ex?.optString("sellerNick")
         )
         val sellerId = firstNonBlank(
             d.optString("userId"),
+            ex?.optString("userId"),
             dp?.optString("sellerId"),
+            dp?.optString("userId"),
             ex?.optString("sellerId"),
-            cpArgs?.optString("seller_id")
+            cpArgs?.optString("seller_id"),
+            cpArgs?.optString("sellerId"),
+            cpArgs?.optString("user_id")
         )
 
         // Deep seller classification (鱼小铺 / 闲鱼集市 / 严选 / 商家 / 市场价 / 个人闲置)

@@ -15,8 +15,8 @@ android {
         applicationId = "com.sable.xianyuzol.xposed"
         minSdk = 26
         targetSdk = 34
-        versionCode = 5
-        versionName = "2.3.0-api102"
+        versionCode = 6
+        versionName = "2.4.0-api102"
     }
 
     buildTypes {

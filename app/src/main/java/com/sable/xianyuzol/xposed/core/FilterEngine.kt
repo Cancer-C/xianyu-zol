@@ -74,8 +74,20 @@ object FilterEngine {
     private const val KEY_CONFIG_JSON = "config_json"
 
     private val BENIGN_NEGATION_REGEX = Regex(
-        "无进水|没有进水|未进水|没进水|不进水|无暗病|没有暗病|没暗病|无故障|没有故障|非故障机?|无维修|未维修|未拆无?修|无拆无?修|不拆不修|无锁机?|官方回收|平台回收|支持回收|回收补贴|以旧换新|无定金|不需要定金|免定金|主页更多"
+        "无进水|没有进水|未进水|没进水|不进水|无暗病|没有暗病|没暗病|无故障|没有故障|非故障机?|无维修|未维修|未拆无?修|无拆无?修|不拆不修|无锁机?|官方回收|平台回收|支持回收|回收补贴|以旧换新|无定金|不需要定金|免定金|主页更多|非空盒|不是空盒|带原盒|原装包装盒|原包装盒|带包装盒|送手机壳|带手机壳|送保护壳|带保护壳|送钢化膜|已贴钢化膜|贴了钢化膜|送贴膜|带充电线|原装充电线|带说明书|全套说明书|不租|非出租|非定金"
     )
+
+    private val ACCESSORY_STRICT_REGEX = Regex(
+        "空盒|空箱|仅盒|单卖盒|只要盒|仅售空盒|仅说明书|手机模型|展示机|机模|仅手机壳|仅保护壳|仅钢化膜|单卖保护壳|单卖充电线|只卖支架",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val PHONE_BODY_CUE_REGEX = Regex(
+        "\\d+\\+\\d+|(?<![0-9])(?:64|128|256|512|1024)\\s*G(?:B)?|(?<![0-9])[12]\\s*T(?:B)?|国行|在保|电池|99新|98新|95新|9成新|8成新|充新|自用|无拆|无修|双卡|5G",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val DUMMY_SELLER_KEYS = setOf("", "0", "-1", "null", "none", "false", "true", "undefined", "unknown", "匿名", "闲鱼用户")
 
     @Volatile
     private var prefs: SharedPreferences? = null
@@ -139,7 +151,67 @@ object FilterEngine {
         if (state.strictPersonalOnly) c++
         if (state.dedupSeller) c++
         state.dimSelections.values.forEach { if (it.isNotEmpty()) c++ }
+        if (state.blockedSellers.isNotEmpty()) c++
         return c
+    }
+
+    fun isValidSellerKey(raw: String?): Boolean {
+        val s = raw?.trim().orEmpty()
+        if (s.isEmpty()) return false
+        return s.lowercase() !in DUMMY_SELLER_KEYS
+    }
+
+    fun activeConditionsSummary(): String {
+        val parts = mutableListOf<String>()
+        if (state.priceMin.isNotBlank() || state.priceMax.isNotBlank()) {
+            parts.add("价格:${state.priceMin.ifBlank { "0" }}-${state.priceMax.ifBlank { "不限" }}")
+        }
+        if (state.wantMin.isNotBlank() || state.wantMax.isNotBlank()) {
+            parts.add("想要:${state.wantMin.ifBlank { "0" }}-${state.wantMax.ifBlank { "不限" }}")
+        }
+        if (state.selectedAreas.isNotEmpty()) {
+            parts.add("地区:${state.selectedAreas.joinToString("/")}")
+        }
+        if (state.includeWords.isNotBlank()) {
+            parts.add("必含:${state.includeWords}")
+        }
+        if (state.excludeWords.isNotBlank()) {
+            parts.add("排除:${state.excludeWords}")
+        }
+        state.dimSelections.forEach { (dimId, labels) ->
+            if (labels.isNotEmpty()) {
+                val dimLabel = getActivePreset().dimensions.find { it.id == dimId }?.label ?: dimId
+                parts.add("$dimLabel=${labels.joinToString("/")}")
+            }
+        }
+        if (state.onlyFreeShip) parts.add("仅包邮")
+        if (state.onlyPersonal) parts.add("屏蔽鱼小铺/集市/商家")
+        if (state.blockMarketPrice) parts.add("屏蔽市场价标")
+        if (state.strictPersonalOnly) parts.add("仅含个人闲置标")
+        if (state.dedupSeller) parts.add("同卖家去重")
+        if (state.blockedSellers.isNotEmpty()) parts.add("黑名单${state.blockedSellers.size}人")
+        if (state.enabledJunkRuleIds.contains("accessory")) parts.add("净化:纯空盒/膜壳")
+        return parts.joinToString(" · ")
+    }
+
+    fun buildFilterReport(): String {
+        val total = capturedItems.size
+        val matched = capturedItems.count { it.matched }
+        val droppedList = capturedItems.filter { !it.matched }
+        val sb = StringBuilder()
+        sb.appendLine("ZOL模块诊断报告 v2.4.0-api102")
+        sb.appendLine("Hook: $mtopHookStatus")
+        sb.appendLine("API: $lastApiName")
+        sb.appendLine("开关: enabled=${state.enabled}, softMatch=${state.smartSoftMatch}, autoEnrich=${state.autoEnrichSpecs}, autoReset=${state.autoResetPoolOnNewSearch}")
+        sb.appendLine("搜索池: 命中 $matched / $total 件（被过滤 ${droppedList.size} 件）")
+        sb.appendLine("生效条件: ${activeConditionsSummary().ifBlank { "无" }}")
+        sb.appendLine("净化开关: ${state.enabledJunkRuleIds.joinToString(",")}")
+        sb.appendLine("过滤原因汇总: ${lastReasonSummary.ifBlank { "无" }}")
+        sb.appendLine("被过滤样本(前8条):")
+        droppedList.take(8).forEach { it ->
+            sb.appendLine("- id=${it.itemId} | ¥${it.price ?: "?"} | area=${it.area} | seller=${it.sellerNick}(${it.sellerId}) | 原因=${it.dropReason} | 标题=${it.title.take(40)} | tags=${it.tags.take(40)} | sig=${it.sellerSignals}")
+        }
+        return sb.toString()
     }
 
     fun clearConditionsOnly() {
@@ -156,6 +228,7 @@ object FilterEngine {
         state.blockMarketPrice = false
         state.strictPersonalOnly = false
         state.dedupSeller = false
+        state.enabledJunkRuleIds.remove("accessory")
         state.sortOption = SortOption.DEFAULT
         saveToPrefs()
         reEvaluateCapturedPool()
@@ -370,8 +443,8 @@ object FilterEngine {
         if (!state.enabled) return null
 
         if (state.blockedSellers.isNotEmpty()) {
-            if ((item.sellerId.isNotBlank() && state.blockedSellers.containsKey(item.sellerId)) ||
-                (item.sellerNick.isNotBlank() && state.blockedSellers.containsKey(item.sellerNick))
+            if ((isValidSellerKey(item.sellerId) && state.blockedSellers.containsKey(item.sellerId)) ||
+                (isValidSellerKey(item.sellerNick) && state.blockedSellers.containsKey(item.sellerNick))
             ) {
                 return "卖家黑名单"
             }
@@ -399,10 +472,21 @@ object FilterEngine {
         val text = if (state.autoEnrichSpecs) item.enrichedSearchText else item.rawSearchBase.lowercase()
         val junkSafeText = BENIGN_NEGATION_REGEX.replace(item.rawSearchBase, " ").lowercase()
 
+        val looksLikeRealPhone = (item.price != null && item.price >= 400.0) || PHONE_BODY_CUE_REGEX.containsMatchIn(item.title)
         for (rule in PresetCatalog.junkRules) {
             if (state.enabledJunkRuleIds.contains(rule.id)) {
-                val re = safeRegex(rule.pattern)
-                if (re != null && re.containsMatchIn(junkSafeText)) return "净化:${rule.label}"
+                if (rule.id == "accessory") {
+                    if (ACCESSORY_STRICT_REGEX.containsMatchIn(junkSafeText)) {
+                        return "净化:${rule.label}"
+                    }
+                    if (!looksLikeRealPhone) {
+                        val re = safeRegex(rule.pattern)
+                        if (re != null && re.containsMatchIn(junkSafeText)) return "净化:${rule.label}"
+                    }
+                } else {
+                    val re = safeRegex(rule.pattern)
+                    if (re != null && re.containsMatchIn(junkSafeText)) return "净化:${rule.label}"
+                }
             }
         }
 
@@ -546,8 +630,8 @@ object FilterEngine {
         if (state.dedupSeller) {
             val seen = mutableSetOf<String>()
             list = list.filter {
-                val k = it.sellerId.ifBlank { it.sellerNick }
-                if (k.isBlank()) true else seen.add(k)
+                val k = if (isValidSellerKey(it.sellerId)) it.sellerId else if (isValidSellerKey(it.sellerNick)) it.sellerNick else ""
+                if (k.isEmpty()) true else seen.add(k)
             }
         }
         return when (state.sortOption) {
@@ -557,6 +641,10 @@ object FilterEngine {
             SortOption.WANT_ASC -> list.sortedBy { it.wantCount ?: Int.MAX_VALUE }
             SortOption.WANT_DESC -> list.sortedByDescending { it.wantCount ?: -1 }
         }
+    }
+
+    fun getDroppedItems(): List<CapturedItem> {
+        return capturedItems.filter { !it.matched }.reversed()
     }
 
     fun loadDemoSamples() {

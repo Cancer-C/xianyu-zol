@@ -245,7 +245,8 @@ object FloatingController {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         activeDialog = dialog
 
-        var currentTab = 0 // 0: 矩阵, 1: 命中结果, 2: 黑名单/诊断
+        var currentTab = 0 // 0: 矩阵, 1: 命中/被过滤, 2: 黑名单/诊断
+        var resultsSubMode = 0 // 0: 已放行, 1: 被过滤明细
         var dimSearchQuery = ""
         var expandHardware = false
         var expandDetail = false
@@ -348,6 +349,79 @@ object FloatingController {
             tabBar.addView(tv, lp)
         }
         root.addView(tabBar)
+
+        // Pinned live status + drop-reason + active-conditions bar (never scrolls away!)
+        val pinnedBar = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#FFFBE6"))
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+        }
+        val pinnedTopRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val pinnedStatsTv = TextView(activity).apply {
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(TEXT_DARK)
+        }
+        val pinnedReportBtn = TextView(activity).apply {
+            text = "复制报告"
+            textSize = 10.5f
+            setTextColor(ZOL_BLUE_DARK)
+            setPadding(dp(7), dp(2), dp(7), dp(2))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                setColor(Color.WHITE)
+                cornerRadius = dp(4).toFloat()
+                setStroke(dp(1), Color.parseColor("#91CAFF"))
+            }
+            setOnClickListener {
+                copyToClipboard(activity, "xy_zol_report", FilterEngine.buildFilterReport())
+                Toast.makeText(activity, "已复制诊断报告（含过滤原因与样本）", Toast.LENGTH_LONG).show()
+            }
+        }
+        val pinnedDroppedBtn = TextView(activity).apply {
+            text = "看被过滤"
+            textSize = 10.5f
+            setTextColor(DANGER_RED)
+            setPadding(dp(7), dp(2), dp(7), dp(2))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                setColor(DANGER_BG)
+                cornerRadius = dp(4).toFloat()
+                setStroke(dp(1), Color.parseColor("#FFA39E"))
+            }
+            setOnClickListener {
+                currentTab = 1
+                resultsSubMode = 1
+                renderAll()
+            }
+        }
+        pinnedTopRow.addView(pinnedStatsTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        pinnedTopRow.addView(pinnedDroppedBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { rightMargin = dp(6) })
+        pinnedTopRow.addView(pinnedReportBtn)
+        pinnedBar.addView(pinnedTopRow)
+
+        val pinnedReasonTv = TextView(activity).apply {
+            textSize = 10.5f
+            setTextColor(Color.parseColor("#B45309"))
+            setPadding(0, dp(2), 0, 0)
+        }
+        val pinnedCondTv = TextView(activity).apply {
+            textSize = 10.5f
+            setTextColor(ZOL_BLUE_DARK)
+            setPadding(0, dp(1), 0, 0)
+        }
+        pinnedBar.addView(pinnedReasonTv)
+        pinnedBar.addView(pinnedCondTv)
+        root.addView(pinnedBar)
+
+        root.addView(View(activity).apply {
+            setBackgroundColor(Color.parseColor("#F0E6B8"))
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)))
 
         root.addView(contentScroll, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
@@ -905,34 +979,54 @@ object FloatingController {
 
         fun renderResultsTab() {
             val matched = FilterEngine.getSortedMatchedItems()
+            val dropped = FilterEngine.getDroppedItems()
+            val showingDropped = resultsSubMode == 1
+            val displayList = if (showingDropped) dropped else matched
+
             val toolbar = makeCard()
+            val modeChips = listOf(
+                makeChip("已放行 (${matched.size})", active = !showingDropped) {
+                    resultsSubMode = 0
+                    renderAll()
+                },
+                makeChip("被过滤明细 (${dropped.size})", active = showingDropped, dangerStyle = true) {
+                    resultsSubMode = 1
+                    renderAll()
+                },
+                makeChip("载入演示样本", active = false) {
+                    FilterEngine.loadDemoSamples()
+                    renderAll()
+                },
+                makeChip("清空缓存", active = false) {
+                    FilterEngine.capturedItems.clear()
+                    FilterEngine.lastReasonSummary = ""
+                    FilterEngine.onDataChanged?.invoke()
+                    renderAll()
+                }
+            )
+            toolbar.addView(makeChipRow(modeChips))
             toolbar.addView(TextView(activity).apply {
-                text = "当前池共捕获 ${FilterEngine.capturedItems.size} 件，符合筛选条件 ${matched.size} 件（点卡片可直接跳转闲鱼商品页或拉黑卖家）"
-                textSize = 11.5f
+                text = if (showingDropped) {
+                    "以下商品被当前条件过滤掉，每张卡片红底标签就是被屏蔽的真实原因："
+                } else {
+                    "当前池共捕获 ${FilterEngine.capturedItems.size} 件，符合条件 ${matched.size} 件："
+                }
+                textSize = 11f
                 setTextColor(TEXT_MUTED)
+                setPadding(0, dp(6), 0, 0)
             })
-            val btnRow = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(0, dp(8), 0, 0)
-            }
-            btnRow.addView(makeChip("载入演示样本", active = false) {
-                FilterEngine.loadDemoSamples()
-                renderAll()
-            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) })
-            btnRow.addView(makeChip("清空捕获缓存", active = false, dangerStyle = true) {
-                FilterEngine.capturedItems.clear()
-                FilterEngine.onDataChanged?.invoke()
-                renderAll()
-            })
-            toolbar.addView(btnRow)
             contentHost.addView(toolbar)
             addCardSpace()
 
-            if (matched.isEmpty()) {
+            if (displayList.isEmpty()) {
                 val empty = makeCard()
                 empty.addView(TextView(activity).apply {
-                    val reasonHint = if (FilterEngine.lastReasonSummary.isNotBlank()) "\n过滤原因：${FilterEngine.lastReasonSummary}" else ""
-                    text = "暂无匹配商品（当前池 ${FilterEngine.capturedItems.size} 件，生效条件 ${FilterEngine.countActiveConditions()} 项）。$reasonHint\n建议先点左下角「清空条件」或开启「宽松模式(未标参数保留)」。"
+                    text = if (showingDropped) {
+                        "目前没有被过滤的商品。"
+                    } else {
+                        val reasonHint = if (FilterEngine.lastReasonSummary.isNotBlank()) "\n过滤原因：${FilterEngine.lastReasonSummary}" else ""
+                        "暂无匹配商品（当前池 ${FilterEngine.capturedItems.size} 件，生效条件 ${FilterEngine.countActiveConditions()} 项）。$reasonHint\n可点击上方「被过滤明细」查看原因，或点左下角「清空条件」。"
+                    }
                     textSize = 12.5f
                     setTextColor(TEXT_MUTED)
                     gravity = Gravity.CENTER
@@ -942,7 +1036,7 @@ object FloatingController {
                 return
             }
 
-            matched.forEach { item ->
+            displayList.forEach { item ->
                 val card = makeCard()
                 card.addView(TextView(activity).apply {
                     text = item.title
@@ -978,6 +1072,16 @@ object FloatingController {
                 card.addView(metaRow)
 
                 val badges = mutableListOf<View>()
+                if (!item.matched && !item.dropReason.isNullOrBlank()) {
+                    badges.add(TextView(activity).apply {
+                        text = "被过滤原因: ${item.dropReason}"
+                        textSize = 10.5f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(DANGER_RED)
+                        setPadding(dp(6), dp(2), dp(6), dp(2))
+                        background = roundedRect(DANGER_BG, dp(4), Color.parseColor("#FF7875"), dp(1))
+                    })
+                }
                 if (!item.matchedModelName.isNullOrBlank()) {
                     badges.add(TextView(activity).apply {
                         text = "ZOL补全: ${item.matchedModelName}"
@@ -1208,8 +1312,33 @@ object FloatingController {
                     dp(8)
                 )
             }
+            val totalCnt = FilterEngine.capturedItems.size
             val matchedCnt = FilterEngine.capturedItems.count { it.matched }
-            tabViews[1].text = "命中结果 ($matchedCnt)"
+            val droppedCnt = totalCnt - matchedCnt
+            val activeCondCnt = FilterEngine.countActiveConditions()
+            tabViews[1].text = "结果 ($matchedCnt/$droppedCnt)"
+
+            pinnedStatsTv.text = "命中 $matchedCnt / $totalCnt 件 · 被过滤 $droppedCnt · 生效条件 $activeCondCnt 项"
+            pinnedStatsTv.setTextColor(if (matchedCnt == 0 && totalCnt > 0) DANGER_RED else TEXT_DARK)
+            pinnedDroppedBtn.text = "看被过滤($droppedCnt)"
+            pinnedDroppedBtn.visibility = if (droppedCnt > 0) View.VISIBLE else View.GONE
+
+            val reasonSum = FilterEngine.lastReasonSummary
+            if (reasonSum.isNotBlank() && droppedCnt > 0) {
+                pinnedReasonTv.text = "过滤原因: $reasonSum"
+                pinnedReasonTv.visibility = View.VISIBLE
+            } else {
+                pinnedReasonTv.visibility = View.GONE
+            }
+
+            val condSum = FilterEngine.activeConditionsSummary()
+            if (condSum.isNotBlank()) {
+                pinnedCondTv.text = "当前条件: $condSum"
+                pinnedCondTv.visibility = View.VISIBLE
+            } else {
+                pinnedCondTv.text = "当前条件: 仅基础防坑净化（未勾选价格/成色/参数）"
+                pinnedCondTv.visibility = View.VISIBLE
+            }
 
             val savedScrollY = contentScroll.scrollY
             contentHost.removeAllViews()
