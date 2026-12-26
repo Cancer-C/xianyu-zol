@@ -1,0 +1,470 @@
+package com.sable.xianyuzol.xposed.core
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.sable.xianyuzol.xposed.model.CategoryPreset
+import com.sable.xianyuzol.xposed.model.FilterDimension
+import com.sable.xianyuzol.xposed.model.MatchLogic
+import com.sable.xianyuzol.xposed.model.PhoneSpecDictionary
+import com.sable.xianyuzol.xposed.model.PresetCatalog
+import com.sable.xianyuzol.xposed.model.SortOption
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.CopyOnWriteArrayList
+
+data class CapturedItem(
+    val itemId: String,
+    val title: String,
+    val price: Double?,
+    val wantCount: Int?,
+    val area: String,
+    val sellerNick: String,
+    val sellerId: String,
+    val tags: String,
+    val freeShip: Boolean,
+    val proSeller: Boolean,
+    val rawSearchBase: String,
+    val matchedModelName: String?,
+    val enrichedSearchText: String,
+    val matched: Boolean,
+    val capturedAt: Long = System.currentTimeMillis()
+)
+
+data class FilterState(
+    var enabled: Boolean = true,
+    var presetId: String = "phone",
+    var priceMin: String = "",
+    var priceMax: String = "",
+    var wantMin: String = "",
+    var wantMax: String = "",
+    val selectedAreas: MutableSet<String> = linkedSetOf(),
+    var includeWords: String = "",
+    var includeLogic: MatchLogic = MatchLogic.AND,
+    var excludeWords: String = "",
+    val enabledJunkRuleIds: MutableSet<String> = linkedSetOf("wanted", "rent", "deposit", "broken"),
+    var onlyFreeShip: Boolean = false,
+    var onlyPersonal: Boolean = false,
+    var dedupSeller: Boolean = false,
+    var autoEnrichSpecs: Boolean = true,
+    var sortOption: SortOption = SortOption.DEFAULT,
+    var showFloatingPill: Boolean = true,
+    var floatOnlySearchPage: Boolean = false,
+    var pillX: Int = -1,
+    var pillY: Int = -1,
+    val dimSelections: MutableMap<String, MutableSet<String>> = linkedMapOf(),
+    val dimLogics: MutableMap<String, MatchLogic> = linkedMapOf(),
+    val blockedSellers: MutableMap<String, String> = linkedMapOf(), // sellerKey -> displayName
+    val customDimJsonMap: MutableMap<String, String> = linkedMapOf()
+)
+
+object FilterEngine {
+    private const val PREF_NAME = "xy_zol_lsposed_config_v1"
+    private const val KEY_CONFIG_JSON = "config_json"
+
+    @Volatile
+    private var prefs: SharedPreferences? = null
+
+    val state = FilterState()
+    val capturedItems = CopyOnWriteArrayList<CapturedItem>()
+    val diagLogs = CopyOnWriteArrayList<String>()
+
+    @Volatile var totalSeenCount: Int = 0
+    @Volatile var totalFilteredOutCount: Int = 0
+    @Volatile var totalPassedCount: Int = 0
+    @Volatile var lastApiName: String = "尚未捕获"
+    @Volatile var mtopHookStatus: String = "初始化中"
+    @Volatile var onDataChanged: (() -> Unit)? = null
+
+    private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.CHINA)
+
+    fun logDiag(msg: String) {
+        val line = "[${timeFmt.format(Date())}] $msg"
+        diagLogs.add(0, line)
+        while (diagLogs.size > 120) {
+            diagLogs.removeAt(diagLogs.size - 1)
+        }
+        onDataChanged?.invoke()
+    }
+
+    @Synchronized
+    fun init(context: Context) {
+        if (prefs != null) return
+        val p = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        prefs = p
+        loadFromPrefs()
+    }
+
+    fun getActivePreset(): CategoryPreset {
+        val base = PresetCatalog.presets.find { it.id == state.presetId } ?: PresetCatalog.presets.first()
+        val customRaw = state.customDimJsonMap[base.id]
+        val dims = if (!customRaw.isNullOrBlank()) {
+            runCatching { PresetCatalog.dimensionsFromJson(customRaw) }.getOrDefault(base.dimensions)
+        } else {
+            base.dimensions
+        }
+        return base.copy(dimensions = dims)
+    }
+
+    fun clearConditionsOnly() {
+        state.priceMin = ""
+        state.priceMax = ""
+        state.wantMin = ""
+        state.wantMax = ""
+        state.selectedAreas.clear()
+        state.includeWords = ""
+        state.excludeWords = ""
+        state.dimSelections.clear()
+        state.onlyFreeShip = false
+        state.onlyPersonal = false
+        state.dedupSeller = false
+        state.sortOption = SortOption.DEFAULT
+        saveToPrefs()
+        reEvaluateCapturedPool()
+    }
+
+    fun saveToPrefs() {
+        val p = prefs ?: return
+        runCatching {
+            p.edit().putString(KEY_CONFIG_JSON, exportConfigJson()).apply()
+        }
+    }
+
+    fun exportConfigJson(): String {
+        val root = JSONObject()
+        root.put("enabled", state.enabled)
+        root.put("presetId", state.presetId)
+        root.put("priceMin", state.priceMin)
+        root.put("priceMax", state.priceMax)
+        root.put("wantMin", state.wantMin)
+        root.put("wantMax", state.wantMax)
+        root.put("includeWords", state.includeWords)
+        root.put("includeLogic", state.includeLogic.name)
+        root.put("excludeWords", state.excludeWords)
+        root.put("onlyFreeShip", state.onlyFreeShip)
+        root.put("onlyPersonal", state.onlyPersonal)
+        root.put("dedupSeller", state.dedupSeller)
+        root.put("autoEnrichSpecs", state.autoEnrichSpecs)
+        root.put("sortOption", state.sortOption.name)
+        root.put("showFloatingPill", state.showFloatingPill)
+        root.put("floatOnlySearchPage", state.floatOnlySearchPage)
+        root.put("pillX", state.pillX)
+        root.put("pillY", state.pillY)
+
+        root.put("selectedAreas", JSONArray(state.selectedAreas.toList()))
+        root.put("enabledJunkRuleIds", JSONArray(state.enabledJunkRuleIds.toList()))
+
+        val dimSelObj = JSONObject()
+        state.dimSelections.forEach { (k, v) ->
+            if (v.isNotEmpty()) dimSelObj.put(k, JSONArray(v.toList()))
+        }
+        root.put("dimSelections", dimSelObj)
+
+        val dimLogicObj = JSONObject()
+        state.dimLogics.forEach { (k, v) -> dimLogicObj.put(k, v.name) }
+        root.put("dimLogics", dimLogicObj)
+
+        val blObj = JSONObject()
+        state.blockedSellers.forEach { (k, v) -> blObj.put(k, v) }
+        root.put("blockedSellers", blObj)
+
+        val custObj = JSONObject()
+        state.customDimJsonMap.forEach { (k, v) -> custObj.put(k, v) }
+        root.put("customDimJsonMap", custObj)
+
+        return root.toString(2)
+    }
+
+    fun importConfigJson(raw: String): Result<Unit> = runCatching {
+        val obj = JSONObject(raw)
+        state.enabled = obj.optBoolean("enabled", true)
+        state.presetId = obj.optString("presetId", "phone")
+        state.priceMin = obj.optString("priceMin", "")
+        state.priceMax = obj.optString("priceMax", "")
+        state.wantMin = obj.optString("wantMin", "")
+        state.wantMax = obj.optString("wantMax", "")
+        state.includeWords = obj.optString("includeWords", "")
+        state.includeLogic = if (obj.optString("includeLogic", "AND").equals("OR", true)) MatchLogic.OR else MatchLogic.AND
+        state.excludeWords = obj.optString("excludeWords", "")
+        state.onlyFreeShip = obj.optBoolean("onlyFreeShip", false)
+        state.onlyPersonal = obj.optBoolean("onlyPersonal", false)
+        state.dedupSeller = obj.optBoolean("dedupSeller", false)
+        state.autoEnrichSpecs = obj.optBoolean("autoEnrichSpecs", true)
+        state.sortOption = runCatching { SortOption.valueOf(obj.optString("sortOption", "DEFAULT")) }.getOrDefault(SortOption.DEFAULT)
+        state.showFloatingPill = obj.optBoolean("showFloatingPill", true)
+        state.floatOnlySearchPage = obj.optBoolean("floatOnlySearchPage", false)
+        state.pillX = obj.optInt("pillX", -1)
+        state.pillY = obj.optInt("pillY", -1)
+
+        state.selectedAreas.clear()
+        obj.optJSONArray("selectedAreas")?.let { arr ->
+            for (i in 0 until arr.length()) state.selectedAreas.add(arr.optString(i))
+        }
+
+        if (obj.has("enabledJunkRuleIds")) {
+            state.enabledJunkRuleIds.clear()
+            obj.optJSONArray("enabledJunkRuleIds")?.let { arr ->
+                for (i in 0 until arr.length()) state.enabledJunkRuleIds.add(arr.optString(i))
+            }
+        }
+
+        state.dimSelections.clear()
+        obj.optJSONObject("dimSelections")?.let { dObj ->
+            val keys = dObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val arr = dObj.optJSONArray(k) ?: continue
+                val set = linkedSetOf<String>()
+                for (i in 0 until arr.length()) set.add(arr.optString(i))
+                if (set.isNotEmpty()) state.dimSelections[k] = set
+            }
+        }
+
+        state.dimLogics.clear()
+        obj.optJSONObject("dimLogics")?.let { lObj ->
+            val keys = lObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                state.dimLogics[k] = if (lObj.optString(k).equals("AND", true)) MatchLogic.AND else MatchLogic.OR
+            }
+        }
+
+        state.blockedSellers.clear()
+        obj.optJSONObject("blockedSellers")?.let { bObj ->
+            val keys = bObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                state.blockedSellers[k] = bObj.optString(k, k)
+            }
+        }
+
+        state.customDimJsonMap.clear()
+        obj.optJSONObject("customDimJsonMap")?.let { cObj ->
+            val keys = cObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val valJson = cObj.optString(k)
+                if (valJson.isNotBlank()) {
+                    PresetCatalog.dimensionsFromJson(valJson)
+                    state.customDimJsonMap[k] = valJson
+                }
+            }
+        }
+
+        saveToPrefs()
+        reEvaluateCapturedPool()
+    }
+
+    private fun loadFromPrefs() {
+        val raw = prefs?.getString(KEY_CONFIG_JSON, null) ?: return
+        importConfigJson(raw)
+    }
+
+    private fun safeRegex(pattern: String): Regex? {
+        return try {
+            Regex(pattern, RegexOption.IGNORE_CASE)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun buildCapturedItem(
+        itemId: String,
+        title: String,
+        price: Double?,
+        wantCount: Int?,
+        area: String,
+        sellerNick: String,
+        sellerId: String,
+        tags: String,
+        freeShip: Boolean,
+        proSeller: Boolean
+    ): CapturedItem {
+        val rawBase = "$title $tags $area $sellerNick"
+        val matchedSpec = if (state.autoEnrichSpecs) PhoneSpecDictionary.matchModel(rawBase) else null
+        val enriched = if (matchedSpec != null) "$rawBase ${matchedSpec.specText}".lowercase() else rawBase.lowercase()
+        val temp = CapturedItem(
+            itemId = itemId,
+            title = title,
+            price = price,
+            wantCount = wantCount,
+            area = area,
+            sellerNick = sellerNick,
+            sellerId = sellerId,
+            tags = tags,
+            freeShip = freeShip,
+            proSeller = proSeller,
+            rawSearchBase = rawBase,
+            matchedModelName = matchedSpec?.canonicalName,
+            enrichedSearchText = enriched,
+            matched = true
+        )
+        return temp.copy(matched = matchesItem(temp, getActivePreset().dimensions, ignoreDimId = null, ignoreArea = false))
+    }
+
+    fun matchesItem(
+        item: CapturedItem,
+        dimensions: List<FilterDimension>,
+        ignoreDimId: String?,
+        ignoreArea: Boolean
+    ): Boolean {
+        if (!state.enabled) return true
+
+        if (state.blockedSellers.isNotEmpty()) {
+            if ((item.sellerId.isNotBlank() && state.blockedSellers.containsKey(item.sellerId)) ||
+                (item.sellerNick.isNotBlank() && state.blockedSellers.containsKey(item.sellerNick))
+            ) {
+                return false
+            }
+        }
+
+        val pMin = state.priceMin.toDoubleOrNull()
+        val pMax = state.priceMax.toDoubleOrNull()
+        if (pMin != null && (item.price == null || item.price < pMin)) return false
+        if (pMax != null && (item.price == null || item.price > pMax)) return false
+
+        val wMin = state.wantMin.toIntOrNull()
+        val wMax = state.wantMax.toIntOrNull()
+        if (wMin != null && (item.wantCount == null || item.wantCount < wMin)) return false
+        if (wMax != null && (item.wantCount == null || item.wantCount > wMax)) return false
+
+        if (state.onlyFreeShip && !item.freeShip) return false
+        if (state.onlyPersonal && item.proSeller) return false
+
+        val text = if (state.autoEnrichSpecs) item.enrichedSearchText else item.rawSearchBase.lowercase()
+
+        for (rule in PresetCatalog.junkRules) {
+            if (state.enabledJunkRuleIds.contains(rule.id)) {
+                val re = safeRegex(rule.pattern)
+                if (re != null && re.containsMatchIn(text)) return false
+            }
+        }
+
+        val excludeTokens = state.excludeWords.split(Regex("[,，|;\\s]+")).filter { it.isNotBlank() }
+        for (token in excludeTokens) {
+            if (text.contains(token.lowercase())) return false
+        }
+
+        val includeTokens = state.includeWords.split(Regex("[,，|;\\s]+")).filter { it.isNotBlank() }
+        if (includeTokens.isNotEmpty()) {
+            val hit = if (state.includeLogic == MatchLogic.AND) {
+                includeTokens.all { text.contains(it.lowercase()) }
+            } else {
+                includeTokens.any { text.contains(it.lowercase()) }
+            }
+            if (!hit) return false
+        }
+
+        if (!ignoreArea && state.selectedAreas.isNotEmpty()) {
+            if (state.selectedAreas.none { item.area.contains(it) }) return false
+        }
+
+        for (dim in dimensions) {
+            if (dim.id == ignoreDimId) continue
+            val selected = state.dimSelections[dim.id].orEmpty()
+            if (selected.isEmpty()) continue
+            val logic = state.dimLogics[dim.id] ?: dim.defaultLogic
+            val optMap = dim.options.associate { it.label to it.pattern }
+            val hit = if (logic == MatchLogic.AND) {
+                selected.all { lbl ->
+                    val re = optMap[lbl]?.let { safeRegex(it) }
+                    re != null && re.containsMatchIn(text)
+                }
+            } else {
+                selected.any { lbl ->
+                    val re = optMap[lbl]?.let { safeRegex(it) }
+                    re != null && re.containsMatchIn(text)
+                }
+            }
+            if (!hit) return false
+        }
+
+        return true
+    }
+
+    fun recordBatch(items: List<CapturedItem>) {
+        if (items.isEmpty()) return
+        val existingMap = LinkedHashMap<String, CapturedItem>()
+        for (old in capturedItems) existingMap[old.itemId] = old
+        for (newItem in items) existingMap[newItem.itemId] = newItem
+
+        val merged = existingMap.values.toList()
+        val trimmed = if (merged.size > 400) merged.subList(merged.size - 400, merged.size) else merged
+        capturedItems.clear()
+        capturedItems.addAll(trimmed)
+        reEvaluateCapturedPool()
+    }
+
+    fun reEvaluateCapturedPool() {
+        val dims = getActivePreset().dimensions
+        val updated = ArrayList<CapturedItem>(capturedItems.size)
+        for (it in capturedItems) {
+            val matchedSpec = if (state.autoEnrichSpecs) PhoneSpecDictionary.matchModel(it.rawSearchBase) else null
+            val enriched = if (matchedSpec != null) "${it.rawSearchBase} ${matchedSpec.specText}".lowercase() else it.rawSearchBase.lowercase()
+            val refreshed = it.copy(
+                matchedModelName = matchedSpec?.canonicalName,
+                enrichedSearchText = enriched
+            )
+            updated.add(refreshed.copy(matched = matchesItem(refreshed, dims, ignoreDimId = null, ignoreArea = false)))
+        }
+        capturedItems.clear()
+        capturedItems.addAll(updated)
+        onDataChanged?.invoke()
+    }
+
+    fun countOptionHits(dim: FilterDimension, optPattern: String): Int {
+        val re = safeRegex(optPattern) ?: return 0
+        val dims = getActivePreset().dimensions
+        var count = 0
+        for (item in capturedItems) {
+            if (!matchesItem(item, dims, ignoreDimId = dim.id, ignoreArea = false)) continue
+            val text = if (state.autoEnrichSpecs) item.enrichedSearchText else item.rawSearchBase.lowercase()
+            if (re.containsMatchIn(text)) count++
+        }
+        return count
+    }
+
+    fun computeAreaCounts(): List<Pair<String, Int>> {
+        val dims = getActivePreset().dimensions
+        val counts = linkedMapOf<String, Int>()
+        for (item in capturedItems) {
+            if (!matchesItem(item, dims, ignoreDimId = null, ignoreArea = true)) continue
+            val a = item.area.trim()
+            if (a.isNotEmpty()) counts[a] = (counts[a] ?: 0) + 1
+        }
+        return counts.entries.sortedByDescending { it.value }.map { it.key to it.value }
+    }
+
+    fun getSortedMatchedItems(): List<CapturedItem> {
+        var list = capturedItems.filter { it.matched }
+        if (state.dedupSeller) {
+            val seen = mutableSetOf<String>()
+            list = list.filter {
+                val k = it.sellerId.ifBlank { it.sellerNick }
+                if (k.isBlank()) true else seen.add(k)
+            }
+        }
+        return when (state.sortOption) {
+            SortOption.DEFAULT -> list.reversed()
+            SortOption.PRICE_ASC -> list.sortedBy { it.price ?: Double.MAX_VALUE }
+            SortOption.PRICE_DESC -> list.sortedByDescending { it.price ?: -1.0 }
+            SortOption.WANT_ASC -> list.sortedBy { it.wantCount ?: Int.MAX_VALUE }
+            SortOption.WANT_DESC -> list.sortedByDescending { it.wantCount ?: -1 }
+        }
+    }
+
+    fun loadDemoSamples() {
+        val samples = listOf(
+            buildCapturedItem("9001012", "99新 小米15 Pro 16+512 仅拆封自用 无磕碰划痕 杭州面交", 3780.0, 41, "浙江杭州", "西湖个人闲置", "seller_xh_mi15", "包邮 99新", true, false),
+            buildCapturedItem("9001013", "95新 iPhone 16 Pro Max 256G 沙漠钛金 电池99% 国行在保", 7850.0, 62, "广东广州", "天河果粉出", "seller_ip16pm", "包邮 95新 验货宝", true, false),
+            buildCapturedItem("9001009", "95新 2024年 一加13 24GB 1TB 素皮后壳 轻微使用痕迹", 4250.0, 19, "广东深圳", "深圳个人数码", "seller_op13", "包邮 95新", true, false),
+            buildCapturedItem("9001010", "8成新 红米 K60 12GB 256GB 明显划痕 备机可冲", 1099.0, 31, "山东济南", "泉城老哥", "seller_k60", "包邮 8成新", true, false),
+            buildCapturedItem("9001011", "全新未拆封 荣耀 Magic 7 16GB 512GB 国行未激活", 4699.0, 24, "湖北武汉", "江城自用未拆", "seller_magic7", "包邮 全新未拆封", true, false),
+            buildCapturedItem("9001003", "高价回收 华为 Mate 70 Pro 小米15 Pro 上门回收", 100.0, 2, "广东深圳", "华强北回收中心", "seller_recycle", "回收", false, true)
+        )
+        recordBatch(samples)
+        logDiag("已载入 ${samples.size} 条本地演示样本用于测试筛选矩阵")
+    }
+}
