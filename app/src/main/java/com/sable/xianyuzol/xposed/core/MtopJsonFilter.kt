@@ -1,5 +1,6 @@
 package com.sable.xianyuzol.xposed.core
 
+import com.sable.xianyuzol.xposed.model.DisplayMode
 import com.sable.xianyuzol.xposed.model.SortOption
 import org.json.JSONArray
 import org.json.JSONObject
@@ -68,8 +69,14 @@ object MtopJsonFilter {
         "内蒙古", "广西", "西藏", "宁夏", "新疆", "香港", "澳门"
     )
 
+    private val EXCLUDED_API_REGEX = Regex(
+        "\\.discover\\b|\\.suggest\\b|\\.hotword\\b|\\.shade\\b|\\.guide\\b|\\.hint\\b|\\.tab\\b|\\.config\\b|\\.report\\b|\\.abtest\\b",
+        RegexOption.IGNORE_CASE
+    )
+
     fun isTargetSearchApi(api: String?): Boolean {
         if (api.isNullOrBlank()) return false
+        if (EXCLUDED_API_REGEX.containsMatchIn(api)) return false
         return TARGET_API_REGEX.containsMatchIn(api)
     }
 
@@ -89,12 +96,18 @@ object MtopJsonFilter {
         val dims = FilterEngine.getActivePreset().dimensions
         val seenSellers = mutableSetOf<String>()
 
-        val keptPairs = mutableListOf<Pair<Any, CapturedItem?>>()
+        val mode = FilterEngine.state.displayMode
+        val addTitleTag = FilterEngine.state.enabled && FilterEngine.state.tagTitlesInFeed && mode != DisplayMode.HIDE_ALL
+
+        val nonItemEntries = mutableListOf<Any>()
+        val matchedEntries = mutableListOf<Pair<Any, CapturedItem>>()
+        val softDemotedEntries = mutableListOf<Pair<Any, CapturedItem>>()
         val capturedBatch = mutableListOf<CapturedItem>()
         val reasonCounts = linkedMapOf<String, Int>()
         val skippedSamples = mutableListOf<String>()
         var itemCardsCount = 0
-        var droppedCount = 0
+        var hardDroppedCount = 0
+        var softDemotedCount = 0
         var loggedSampleSchema = false
 
         for (i in 0 until beforeTotal) {
@@ -106,8 +119,8 @@ object MtopJsonFilter {
                 if (entryObj != null) {
                     val rawStr = entryObj.toString()
                     val looksLikeProduct = rawStr.contains("itemId") || rawStr.contains("soldPrice") || rawStr.contains("¥") || rawStr.contains("targetUrl")
-                    if (FilterEngine.state.enabled && FilterEngine.state.onlyPersonal && looksLikeProduct && AD_MERCHANT_CARD_REGEX.containsMatchIn(rawStr)) {
-                        droppedCount++
+                    if (FilterEngine.state.enabled && FilterEngine.state.onlyPersonal && mode != DisplayMode.MARK_ONLY && looksLikeProduct && AD_MERCHANT_CARD_REGEX.containsMatchIn(rawStr)) {
+                        hardDroppedCount++
                         val hit = AD_MERCHANT_CARD_REGEX.find(rawStr)?.value ?: "ad"
                         val rKey = "特卖/严选卡:$hit"
                         reasonCounts[rKey] = (reasonCounts[rKey] ?: 0) + 1
@@ -120,20 +133,20 @@ object MtopJsonFilter {
                         skippedSamples.add("keys=${keys.joinToString(",")}")
                     }
                 }
-                keptPairs.add(rawEntry to null)
+                nonItemEntries.add(rawEntry)
                 continue
             }
 
             if (!loggedSampleSchema) {
                 loggedSampleSchema = true
-                FilterEngine.logDiag("首条结构: id=${parsed.itemId} pro=${parsed.proSeller} sig=[${parsed.sellerSignals}] pers=${parsed.isExplicitPersonal} meta=${parsed.rawMetaSnapshot.take(260)}")
+                FilterEngine.logDiag("首条结构: id=${parsed.itemId} ad=${parsed.isAd} pro=${parsed.proSeller} sig=[${parsed.sellerSignals}] pers=${parsed.isExplicitPersonal} meta=${parsed.rawMetaSnapshot.take(220)}")
             }
 
             itemCardsCount++
             capturedBatch.add(parsed)
 
             if (!FilterEngine.state.enabled) {
-                keptPairs.add(rawEntry to parsed)
+                matchedEntries.add(rawEntry to parsed)
                 continue
             }
 
@@ -150,10 +163,36 @@ object MtopJsonFilter {
             }
 
             if (dropReason == null) {
-                keptPairs.add(rawEntry to parsed)
+                if (addTitleTag && entryObj != null) {
+                    applyFeedTitlePrefix(entryObj, "[✓] ")
+                }
+                matchedEntries.add(rawEntry to parsed)
             } else {
-                droppedCount++
                 reasonCounts[dropReason] = (reasonCounts[dropReason] ?: 0) + 1
+                val isHard = FilterEngine.isHardDropReason(dropReason)
+                when (mode) {
+                    DisplayMode.HIDE_ALL -> {
+                        if (isHard) hardDroppedCount++ else softDemotedCount++
+                    }
+                    DisplayMode.PIN_MATCHED -> {
+                        if (isHard) {
+                            hardDroppedCount++
+                        } else {
+                            softDemotedCount++
+                            if (addTitleTag && entryObj != null) {
+                                applyFeedTitlePrefix(entryObj, "[${FilterEngine.shortReasonLabel(dropReason)}] ")
+                            }
+                            softDemotedEntries.add(rawEntry to parsed)
+                        }
+                    }
+                    DisplayMode.MARK_ONLY -> {
+                        if (isHard) hardDroppedCount++ else softDemotedCount++
+                        if (addTitleTag && entryObj != null) {
+                            applyFeedTitlePrefix(entryObj, "[${FilterEngine.shortReasonLabel(dropReason)}] ")
+                        }
+                        softDemotedEntries.add(rawEntry to parsed)
+                    }
+                }
             }
         }
 
@@ -182,41 +221,47 @@ object MtopJsonFilter {
             FilterEngine.recordBatch(capturedBatch, isFreshSearch = isFreshSearch)
         }
 
-        val sortedKept = if (FilterEngine.state.enabled && FilterEngine.state.sortOption != SortOption.DEFAULT) {
-            val nonItems = keptPairs.filter { it.second == null }
-            val itemsOnly = keptPairs.filter { it.second != null }
-            val sortedItems = when (FilterEngine.state.sortOption) {
-                SortOption.PRICE_ASC -> itemsOnly.sortedBy { it.second?.price ?: Double.MAX_VALUE }
-                SortOption.PRICE_DESC -> itemsOnly.sortedByDescending { it.second?.price ?: -1.0 }
-                SortOption.WANT_ASC -> itemsOnly.sortedBy { it.second?.wantCount ?: Int.MAX_VALUE }
-                SortOption.WANT_DESC -> itemsOnly.sortedByDescending { it.second?.wantCount ?: -1 }
-                SortOption.DEFAULT -> itemsOnly
+        fun sortGroup(list: List<Pair<Any, CapturedItem>>): List<Pair<Any, CapturedItem>> {
+            if (!FilterEngine.state.enabled || FilterEngine.state.sortOption == SortOption.DEFAULT) return list
+            return when (FilterEngine.state.sortOption) {
+                SortOption.PRICE_ASC -> list.sortedBy { it.second.price ?: Double.MAX_VALUE }
+                SortOption.PRICE_DESC -> list.sortedByDescending { it.second.price ?: -1.0 }
+                SortOption.WANT_ASC -> list.sortedBy { it.second.wantCount ?: Int.MAX_VALUE }
+                SortOption.WANT_DESC -> list.sortedByDescending { it.second.wantCount ?: -1 }
+                SortOption.DEFAULT -> list
             }
-            nonItems + sortedItems
-        } else {
-            keptPairs
         }
+
+        val sortedMatched = sortGroup(matchedEntries)
+        val sortedDemoted = sortGroup(softDemotedEntries)
 
         val newArr = JSONArray()
-        for ((entry, _) in sortedKept) {
-            newArr.put(entry)
-        }
+        for (nonItem in nonItemEntries) newArr.put(nonItem)
+        for ((entry, _) in sortedMatched) newArr.put(entry)
+        for ((entry, _) in sortedDemoted) newArr.put(entry)
 
-        val afterCount = itemCardsCount - droppedCount
+        val afterCount = matchedEntries.size
         val reasonText = reasonCounts.entries
             .sortedByDescending { it.value }
             .take(4)
             .joinToString(" · ") { "${it.key}(${it.value})" }
 
         FilterEngine.totalSeenCount += itemCardsCount
-        FilterEngine.totalFilteredOutCount += droppedCount
+        FilterEngine.totalFilteredOutCount += hardDroppedCount
         FilterEngine.totalPassedCount += afterCount
         FilterEngine.lastBatchBefore = itemCardsCount
         FilterEngine.lastBatchAfter = afterCount
+        FilterEngine.lastBatchHardDropped = hardDroppedCount
+        FilterEngine.lastBatchSoftDemoted = softDemotedCount
         FilterEngine.lastBatchReasonSummary = reasonText
         FilterEngine.lastApiName = apiName
 
-        val modified = FilterEngine.state.enabled && (droppedCount > 0 || FilterEngine.state.sortOption != SortOption.DEFAULT)
+        val modified = FilterEngine.state.enabled && (
+            hardDroppedCount > 0 ||
+                softDemotedCount > 0 ||
+                FilterEngine.state.sortOption != SortOption.DEFAULT ||
+                addTitleTag
+            )
         if (modified) {
             dataObj.put("resultList", newArr)
         }
@@ -226,11 +271,11 @@ object MtopJsonFilter {
         val skipInfo = if (skippedSamples.isNotEmpty()) " | 跳过非商品:${skippedSamples.size}" else ""
         val reasonInfo = if (reasonText.isNotEmpty()) " | 原因: $reasonText" else ""
         FilterEngine.logDiag(
-            "拦截 $apiName: 商品 $itemCardsCount 件 → 放行 $afterCount / 过滤 $droppedCount$reasonInfo$skipInfo$relInfo" +
+            "拦截 $apiName [${mode.label}]: 商品 $itemCardsCount → 命中 $afterCount / 硬删 $hardDroppedCount / 置后 $softDemotedCount$reasonInfo$skipInfo$relInfo" +
                 (if (FilterEngine.state.enabled) "" else "（开关已关）")
         )
 
-        if (FilterEngine.state.enabled && itemCardsCount >= 3 && afterCount == 0) {
+        if (FilterEngine.state.enabled && mode == DisplayMode.HIDE_ALL && itemCardsCount >= 3 && afterCount == 0) {
             FilterEngine.onZeroResultAlert?.invoke(itemCardsCount, reasonText)
         }
 
@@ -302,6 +347,8 @@ object MtopJsonFilter {
         collectReadableTagTexts(ex?.opt("labels"), tagList, 0)
         collectReadableTagTexts(ex?.opt("bizTag"), tagList, 0)
         collectReadableTagTexts(ex?.opt("marketTag"), tagList, 0)
+        collectReadableTagTexts(ex?.opt("priceTag"), tagList, 0)
+        collectReadableTagTexts(ex?.opt("fishTagCustomParam"), tagList, 0)
         collectReadableTagTexts(ex?.opt("price"), tagList, 0)
         val tagName = cpArgs?.optString("tagname").orEmpty().trim()
         if (tagName.isNotEmpty() && tagName.length <= 32 && !CIRCLE_NOISE_REGEX.containsMatchIn(tagName)) {
@@ -372,7 +419,10 @@ object MtopJsonFilter {
             "detailParams" to dp,
             "trackParams" to d.opt("trackParams"),
             "jump2XianYuHao" to ex?.opt("jump2XianYuHao"),
-            "extInfo" to ex?.opt("extInfo")
+            "extInfo" to ex?.opt("extInfo"),
+            "fishTagCustomParam" to ex?.opt("fishTagCustomParam"),
+            "priceTag" to ex?.opt("priceTag"),
+            "probeParamMap" to ex?.opt("probeParamMap")
         )
 
         for ((prefix, node) in metaContainers) {
@@ -395,6 +445,13 @@ object MtopJsonFilter {
 
         val fullTagCheck = "$tagsText $title"
         val freeShip = Regex("包邮|免运费").containsMatchIn(fullTagCheck)
+        val adRaw = ex?.opt("isAliMaMaAD")
+        val isAd = when (adRaw) {
+            is Boolean -> adRaw
+            is Number -> adRaw.toInt() > 0
+            is String -> adRaw.equals("true", true) || adRaw == "1"
+            else -> false
+        }
         val proSeller = signals.isNotEmpty()
 
         return FilterEngine.buildCapturedItem(
@@ -408,6 +465,7 @@ object MtopJsonFilter {
             tags = tagsText,
             freeShip = freeShip,
             proSeller = proSeller,
+            isAd = isAd,
             hasMarketPrice = hasMarketPrice,
             isExplicitPersonal = isExplicitPersonal,
             sellerSignals = signals.take(5).joinToString("|"),
@@ -615,6 +673,43 @@ object MtopJsonFilter {
                 while (keys.hasNext()) {
                     val v = node.opt(keys.next())
                     if (v is JSONObject || v is JSONArray) collectReadableTagTexts(v, out, depth + 1)
+                }
+            }
+        }
+    }
+
+    private fun applyFeedTitlePrefix(entry: JSONObject, prefix: String) {
+        runCatching {
+            val d = entry.optJSONObject("data") ?: entry
+            val main = d.optJSONObject("item")?.optJSONObject("main")
+            val ex = main?.optJSONObject("exContent") ?: d.optJSONObject("exContent") ?: return
+            val origTitle = ex.optString("title")
+            if (origTitle.isNotBlank() && origTitle != "null" && !origTitle.startsWith("[")) {
+                ex.put("title", "$prefix$origTitle")
+            }
+            val rt = ex.opt("richTitle")
+            if (rt is String && rt.isNotBlank() && !rt.startsWith("[")) {
+                ex.put("richTitle", "$prefix$rt")
+            } else if (rt is JSONArray) {
+                for (idx in 0 until rt.length()) {
+                    val node = rt.opt(idx)
+                    if (node is String && node.isNotBlank()) {
+                        if (!node.startsWith("[")) rt.put(idx, "$prefix$node")
+                        break
+                    } else if (node is JSONObject && !node.has("url") && !node.has("icon")) {
+                        val tKey = when {
+                            node.optString("text").isNotBlank() -> "text"
+                            node.optString("content").isNotBlank() -> "content"
+                            else -> null
+                        }
+                        if (tKey != null) {
+                            val tv = node.optString(tKey)
+                            if (tv != "null") {
+                                if (!tv.startsWith("[")) node.put(tKey, "$prefix$tv")
+                                break
+                            }
+                        }
+                    }
                 }
             }
         }

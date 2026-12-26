@@ -33,6 +33,7 @@ import android.widget.TextView
 import android.widget.Toast
 import com.sable.xianyuzol.xposed.core.FilterEngine
 import com.sable.xianyuzol.xposed.model.FilterDimension
+import com.sable.xianyuzol.xposed.model.DisplayMode
 import com.sable.xianyuzol.xposed.model.MatchLogic
 import com.sable.xianyuzol.xposed.model.PresetCatalog
 import com.sable.xianyuzol.xposed.model.SortOption
@@ -231,7 +232,10 @@ object FloatingController {
             pill.background = roundedRect(ZOL_BLUE, radius, XY_YELLOW, stroke)
             val lb = FilterEngine.lastBatchBefore
             val la = FilterEngine.lastBatchAfter
+            val lh = FilterEngine.lastBatchHardDropped
             pill.text = when {
+                FilterEngine.state.displayMode == DisplayMode.PIN_MATCHED && lb > 0 -> "ZOL ✓$la 删$lh · 池$matched/$total"
+                FilterEngine.state.displayMode == DisplayMode.MARK_ONLY && lb > 0 -> "ZOL标$la/$lb"
                 total > 0 && lb > 0 && total > lb -> "ZOL页$la/$lb·池$matched/$total"
                 total > 0 -> "ZOL筛选 $matched/$total"
                 else -> "ZOL筛选"
@@ -405,6 +409,26 @@ object FloatingController {
             }
         }
         pinnedTopRow.addView(pinnedStatsTv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val pinnedClearPriceBtn = TextView(activity).apply {
+            text = "清价格"
+            textSize = 10.5f
+            setTextColor(ZOL_BLUE_DARK)
+            setPadding(dp(7), dp(2), dp(7), dp(2))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                setColor(ZOL_BLUE_BG)
+                cornerRadius = dp(4).toFloat()
+                setStroke(dp(1), Color.parseColor("#91CAFF"))
+            }
+            setOnClickListener {
+                FilterEngine.clearPriceOnly()
+                Toast.makeText(activity, "已清空价格限制", Toast.LENGTH_SHORT).show()
+                renderAll()
+            }
+        }
+        pinnedTopRow.addView(pinnedClearPriceBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { rightMargin = dp(6) })
         pinnedTopRow.addView(pinnedDroppedBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { rightMargin = dp(6) })
@@ -840,6 +864,22 @@ object FloatingController {
             // Anti-junk & quality switches
             val guardCard = makeCard()
             guardCard.addView(TextView(activity).apply {
+                text = "显示模式（推荐「置顶命中」防单卡卡翻页）"
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(ZOL_BLUE_DARK)
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(5) })
+            val modeChips = DisplayMode.values().map { m ->
+                makeChip(m.label, active = FilterEngine.state.displayMode == m) {
+                    FilterEngine.state.displayMode = m
+                    FilterEngine.saveToPrefs()
+                    renderAll()
+                }
+            }
+            guardCard.addView(makeChipRow(modeChips))
+            guardCard.addView(View(activity), LinearLayout.LayoutParams(1, dp(8)))
+
+            guardCard.addView(TextView(activity).apply {
                 text = "净化与防坑"
                 textSize = 12.5f
                 typeface = Typeface.DEFAULT_BOLD
@@ -883,6 +923,14 @@ object FloatingController {
             guardChips.add(makeChip("宽松模式(未标参数保留)", active = FilterEngine.state.smartSoftMatch) {
                 FilterEngine.state.smartSoftMatch = !FilterEngine.state.smartSoftMatch
                 FilterEngine.saveToPrefs(); FilterEngine.reEvaluateCapturedPool(); renderAll()
+            })
+            guardChips.add(makeChip("屏蔽推广AD", active = FilterEngine.state.blockAlimamaAd, dangerStyle = true) {
+                FilterEngine.state.blockAlimamaAd = !FilterEngine.state.blockAlimamaAd
+                FilterEngine.saveToPrefs(); FilterEngine.reEvaluateCapturedPool(); renderAll()
+            })
+            guardChips.add(makeChip("标题前标注[✓/原因]", active = FilterEngine.state.tagTitlesInFeed) {
+                FilterEngine.state.tagTitlesInFeed = !FilterEngine.state.tagTitlesInFeed
+                FilterEngine.saveToPrefs(); renderAll()
             })
             guardChips.add(makeChip("新搜索自动清空旧池", active = FilterEngine.state.autoResetPoolOnNewSearch) {
                 FilterEngine.state.autoResetPoolOnNewSearch = !FilterEngine.state.autoResetPoolOnNewSearch
@@ -1106,6 +1154,15 @@ object FloatingController {
                         background = roundedRect(ZOL_BLUE_BG, dp(4))
                     })
                 }
+                if (item.isAd) {
+                    badges.add(TextView(activity).apply {
+                        text = "推广广告(AD)"
+                        textSize = 10.5f
+                        setTextColor(DANGER_RED)
+                        setPadding(dp(6), dp(2), dp(6), dp(2))
+                        background = roundedRect(DANGER_BG, dp(4))
+                    })
+                }
                 if (item.proSeller) {
                     badges.add(TextView(activity).apply {
                         text = "商家/鱼小铺/集市" + (if (item.sellerSignals.isNotBlank()) " (${item.sellerSignals.take(18)})" else "")
@@ -1324,8 +1381,9 @@ object FloatingController {
             val activeCondCnt = FilterEngine.countActiveConditions()
             tabViews[1].text = "结果 ($matchedCnt/$droppedCnt)"
 
-            val lbText = if (FilterEngine.lastBatchBefore > 0) "本页 ${FilterEngine.lastBatchAfter}/${FilterEngine.lastBatchBefore} · " else ""
-            pinnedStatsTv.text = "${lbText}池命中 $matchedCnt/$totalCnt · 过滤 $droppedCnt · 条件 $activeCondCnt 项"
+            val lbText = if (FilterEngine.lastBatchBefore > 0) "本页命中 ${FilterEngine.lastBatchAfter}/${FilterEngine.lastBatchBefore}（删${FilterEngine.lastBatchHardDropped}/后${FilterEngine.lastBatchSoftDemoted}） · " else ""
+            pinnedStatsTv.text = "${lbText}池 $matchedCnt/$totalCnt · 条件 $activeCondCnt 项"
+            pinnedClearPriceBtn.visibility = if (FilterEngine.state.priceMin.isNotBlank() || FilterEngine.state.priceMax.isNotBlank()) View.VISIBLE else View.GONE
             pinnedStatsTv.setTextColor(if (matchedCnt == 0 && totalCnt > 0) DANGER_RED else TEXT_DARK)
             pinnedDroppedBtn.text = "看被过滤($droppedCnt)"
             pinnedDroppedBtn.visibility = if (droppedCnt > 0) View.VISIBLE else View.GONE

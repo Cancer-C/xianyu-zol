@@ -15,6 +15,12 @@ enum class SortOption(val label: String) {
     WANT_DESC("想要降序(热门)")
 }
 
+enum class DisplayMode(val label: String) {
+    PIN_MATCHED("置顶命中(不断流)"),
+    HIDE_ALL("严格隐藏"),
+    MARK_ONLY("仅标注不隐藏")
+}
+
 data class PriceRangeOption(
     val label: String,
     val min: Double?,

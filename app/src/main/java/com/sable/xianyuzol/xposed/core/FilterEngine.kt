@@ -7,6 +7,7 @@ import com.sable.xianyuzol.xposed.model.FilterDimension
 import com.sable.xianyuzol.xposed.model.MatchLogic
 import com.sable.xianyuzol.xposed.model.PhoneSpecDictionary
 import com.sable.xianyuzol.xposed.model.PresetCatalog
+import com.sable.xianyuzol.xposed.model.DisplayMode
 import com.sable.xianyuzol.xposed.model.SortOption
 import org.json.JSONArray
 import org.json.JSONObject
@@ -26,6 +27,7 @@ data class CapturedItem(
     val tags: String,
     val freeShip: Boolean,
     val proSeller: Boolean,
+    val isAd: Boolean = false,
     val hasMarketPrice: Boolean = false,
     val isExplicitPersonal: Boolean = false,
     val sellerSignals: String = "",
@@ -59,6 +61,9 @@ data class FilterState(
     var smartSoftMatch: Boolean = true,
     var autoResetPoolOnNewSearch: Boolean = true,
     var sortOption: SortOption = SortOption.DEFAULT,
+    var displayMode: DisplayMode = DisplayMode.PIN_MATCHED,
+    var tagTitlesInFeed: Boolean = true,
+    var blockAlimamaAd: Boolean = true,
     var showFloatingPill: Boolean = true,
     var floatOnlySearchPage: Boolean = false,
     var pillX: Int = -1,
@@ -101,6 +106,8 @@ object FilterEngine {
     @Volatile var totalPassedCount: Int = 0
     @Volatile var lastBatchBefore: Int = 0
     @Volatile var lastBatchAfter: Int = 0
+    @Volatile var lastBatchHardDropped: Int = 0
+    @Volatile var lastBatchSoftDemoted: Int = 0
     @Volatile var lastSearchId: String = ""
     @Volatile var lastReasonSummary: String = ""
     @Volatile var lastBatchReasonSummary: String = ""
@@ -149,6 +156,7 @@ object FilterEngine {
         if (state.onlyFreeShip) c++
         if (state.onlyPersonal) c++
         if (state.blockMarketPrice) c++
+        if (state.blockAlimamaAd) c++
         if (state.strictPersonalOnly) c++
         if (state.dedupSeller) c++
         state.dimSelections.values.forEach { if (it.isNotEmpty()) c++ }
@@ -188,6 +196,7 @@ object FilterEngine {
         if (state.onlyFreeShip) parts.add("仅包邮")
         if (state.onlyPersonal) parts.add("屏蔽鱼小铺/集市/商家")
         if (state.blockMarketPrice) parts.add("屏蔽市场价标")
+        if (state.blockAlimamaAd) parts.add("屏蔽推广AD")
         if (state.strictPersonalOnly) parts.add("仅含个人闲置标")
         if (state.dedupSeller) parts.add("同卖家去重")
         if (state.blockedSellers.isNotEmpty()) parts.add("黑名单${state.blockedSellers.size}人")
@@ -200,11 +209,11 @@ object FilterEngine {
         val matched = capturedItems.count { it.matched }
         val droppedList = capturedItems.filter { !it.matched }
         val sb = StringBuilder()
-        sb.appendLine("ZOL模块诊断报告 v2.5.0-api102")
+        sb.appendLine("ZOL模块诊断报告 v2.6.0-api102")
         sb.appendLine("Hook: $mtopHookStatus")
         sb.appendLine("API: $lastApiName")
-        sb.appendLine("开关: enabled=${state.enabled}, softMatch=${state.smartSoftMatch}, autoEnrich=${state.autoEnrichSpecs}, autoReset=${state.autoResetPoolOnNewSearch}")
-        sb.appendLine("本页: 放行 $lastBatchAfter / $lastBatchBefore 件 | 累计池: 命中 $matched / $total 件（被过滤 ${droppedList.size} 件）")
+        sb.appendLine("模式: ${state.displayMode.label} | 标题标注=${state.tagTitlesInFeed} | 屏蔽AD=${state.blockAlimamaAd} | softMatch=${state.smartSoftMatch} | autoEnrich=${state.autoEnrichSpecs}")
+        sb.appendLine("本页: 命中 $lastBatchAfter / $lastBatchBefore 件（硬删 $lastBatchHardDropped / 置后 $lastBatchSoftDemoted）| 累计池: 命中 $matched / $total 件")
         sb.appendLine("生效条件: ${activeConditionsSummary().ifBlank { "无" }}")
         sb.appendLine("净化开关: ${state.enabledJunkRuleIds.joinToString(",")}")
         sb.appendLine("本页过滤原因: ${lastBatchReasonSummary.ifBlank { "无" }}")
@@ -214,6 +223,56 @@ object FilterEngine {
             sb.appendLine("- id=${it.itemId} | ¥${it.price ?: "?"} | area=${it.area} | seller=${it.sellerNick}(${it.sellerId}) | 原因=${it.dropReason} | 标题=${it.title.take(40)} | tags=${it.tags.take(40)} | sig=${it.sellerSignals}")
         }
         return sb.toString()
+    }
+
+    fun isHardDropReason(reason: String?): Boolean {
+        if (reason.isNullOrBlank()) return false
+        return reason == "卖家黑名单" ||
+            reason.startsWith("广告:") ||
+            reason.startsWith("商家:") ||
+            reason == "商家/鱼小铺/集市" ||
+            reason == "含市场价标" ||
+            reason.startsWith("净化:") ||
+            reason.startsWith("排除词:") ||
+            reason == "同卖家去重"
+    }
+
+    fun shortReasonLabel(reason: String?): String {
+        if (reason.isNullOrBlank()) return "未中"
+        return when {
+            reason == "价格过低" -> "价格低"
+            reason == "价格过高" -> "价格高"
+            reason == "无价格信息" -> "无价"
+            reason == "想要过少" -> "想要少"
+            reason == "想要过多" -> "想要多"
+            reason == "无想要数" -> "无想要"
+            reason == "非包邮" -> "非包邮"
+            reason == "无个人闲置标" -> "无个标"
+            reason == "必含词不符" -> "缺词"
+            reason == "地区不符" -> "地区"
+            reason == "无地区信息" -> "无地区"
+            reason.startsWith("参数:") -> {
+                val lbl = reason.removePrefix("参数:")
+                when {
+                    lbl.contains("成色") -> "成色"
+                    lbl.contains("品牌") -> "品牌"
+                    lbl.contains("ROM") -> "ROM"
+                    lbl.contains("RAM") -> "RAM"
+                    lbl.contains("CPU") -> "CPU"
+                    lbl.contains("电池") -> "电池"
+                    lbl.contains("上市") -> "年份"
+                    else -> lbl.take(4)
+                }
+            }
+            else -> reason.take(6)
+        }
+    }
+
+    fun clearPriceOnly() {
+        state.priceMin = ""
+        state.priceMax = ""
+        saveToPrefs()
+        reEvaluateCapturedPool()
     }
 
     fun clearConditionsOnly() {
@@ -263,6 +322,9 @@ object FilterEngine {
         root.put("smartSoftMatch", state.smartSoftMatch)
         root.put("autoResetPoolOnNewSearch", state.autoResetPoolOnNewSearch)
         root.put("sortOption", state.sortOption.name)
+        root.put("displayMode", state.displayMode.name)
+        root.put("tagTitlesInFeed", state.tagTitlesInFeed)
+        root.put("blockAlimamaAd", state.blockAlimamaAd)
         root.put("showFloatingPill", state.showFloatingPill)
         root.put("floatOnlySearchPage", state.floatOnlySearchPage)
         root.put("pillX", state.pillX)
@@ -312,6 +374,9 @@ object FilterEngine {
         state.smartSoftMatch = obj.optBoolean("smartSoftMatch", true)
         state.autoResetPoolOnNewSearch = obj.optBoolean("autoResetPoolOnNewSearch", true)
         state.sortOption = runCatching { SortOption.valueOf(obj.optString("sortOption", "DEFAULT")) }.getOrDefault(SortOption.DEFAULT)
+        state.displayMode = if (obj.has("displayMode")) runCatching { DisplayMode.valueOf(obj.optString("displayMode", "PIN_MATCHED")) }.getOrDefault(DisplayMode.PIN_MATCHED) else DisplayMode.PIN_MATCHED
+        state.tagTitlesInFeed = obj.optBoolean("tagTitlesInFeed", true)
+        state.blockAlimamaAd = obj.optBoolean("blockAlimamaAd", true)
         state.showFloatingPill = obj.optBoolean("showFloatingPill", true)
         state.floatOnlySearchPage = obj.optBoolean("floatOnlySearchPage", false)
         state.pillX = obj.optInt("pillX", -1)
@@ -400,6 +465,7 @@ object FilterEngine {
         tags: String,
         freeShip: Boolean,
         proSeller: Boolean,
+        isAd: Boolean = false,
         hasMarketPrice: Boolean = false,
         isExplicitPersonal: Boolean = false,
         sellerSignals: String = "",
@@ -423,6 +489,7 @@ object FilterEngine {
             tags = tags,
             freeShip = freeShip,
             proSeller = proSeller,
+            isAd = isAd,
             hasMarketPrice = hasMarketPrice,
             isExplicitPersonal = isExplicitPersonal,
             sellerSignals = sellerSignals,
@@ -452,24 +519,12 @@ object FilterEngine {
             }
         }
 
-        val pMin = state.priceMin.toDoubleOrNull()
-        val pMax = state.priceMax.toDoubleOrNull()
-        if (pMin != null && item.price != null && item.price < pMin) return "价格过低"
-        if (pMax != null && item.price != null && item.price > pMax) return "价格过高"
-        if ((pMin != null || pMax != null) && item.price == null && !state.smartSoftMatch) return "无价格信息"
-
-        val wMin = state.wantMin.toIntOrNull()
-        val wMax = state.wantMax.toIntOrNull()
-        if (wMin != null && item.wantCount != null && item.wantCount < wMin) return "想要过少"
-        if (wMax != null && item.wantCount != null && item.wantCount > wMax) return "想要过多"
-        if ((wMin != null || wMax != null) && item.wantCount == null && !state.smartSoftMatch) return "无想要数"
-
-        if (state.onlyFreeShip && !item.freeShip) return "非包邮"
+        // 1. HARD DROPS first (always removed in PIN_MATCHED & HIDE_ALL modes!)
+        if (state.blockAlimamaAd && item.isAd) return "广告:isAliMaMaAD"
         if (state.onlyPersonal && item.proSeller) {
-            return if (item.sellerSignals.isNotBlank()) "商家:${item.sellerSignals.take(18)}" else "商家/鱼小铺/集市"
+            return if (item.sellerSignals.isNotBlank()) "商家:${item.sellerSignals.take(20)}" else "商家/鱼小铺/集市"
         }
         if (state.blockMarketPrice && item.hasMarketPrice) return "含市场价标"
-        if (state.strictPersonalOnly && !item.isExplicitPersonal) return "无个人闲置标"
 
         val text = if (state.autoEnrichSpecs) item.enrichedSearchText else item.rawSearchBase.lowercase()
         val junkSafeText = BENIGN_NEGATION_REGEX.replace(item.rawSearchBase, " ").lowercase()
@@ -496,6 +551,22 @@ object FilterEngine {
         for (token in excludeTokens) {
             if (text.contains(token.lowercase())) return "排除词:$token"
         }
+
+        // 2. SOFT CRITERIA checks (removed in HIDE_ALL, demoted below matches in PIN_MATCHED!)
+        val pMin = state.priceMin.toDoubleOrNull()
+        val pMax = state.priceMax.toDoubleOrNull()
+        if (pMin != null && item.price != null && item.price < pMin) return "价格过低"
+        if (pMax != null && item.price != null && item.price > pMax) return "价格过高"
+        if ((pMin != null || pMax != null) && item.price == null && !state.smartSoftMatch) return "无价格信息"
+
+        val wMin = state.wantMin.toIntOrNull()
+        val wMax = state.wantMax.toIntOrNull()
+        if (wMin != null && item.wantCount != null && item.wantCount < wMin) return "想要过少"
+        if (wMax != null && item.wantCount != null && item.wantCount > wMax) return "想要过多"
+        if ((wMin != null || wMax != null) && item.wantCount == null && !state.smartSoftMatch) return "无想要数"
+
+        if (state.onlyFreeShip && !item.freeShip) return "非包邮"
+        if (state.strictPersonalOnly && !item.isExplicitPersonal) return "无个人闲置标"
 
         val includeTokens = state.includeWords.split(Regex("[,，|;\\s]+")).filter { it.isNotBlank() }
         if (includeTokens.isNotEmpty()) {
