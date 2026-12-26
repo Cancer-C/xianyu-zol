@@ -209,7 +209,7 @@ object FilterEngine {
         val matched = capturedItems.count { it.matched }
         val droppedList = capturedItems.filter { !it.matched }
         val sb = StringBuilder()
-        sb.appendLine("ZOL模块诊断报告 v2.6.0-api102")
+        sb.appendLine("ZOL模块诊断报告 v2.6.1-api102")
         sb.appendLine("Hook: $mtopHookStatus")
         sb.appendLine("API: $lastApiName")
         sb.appendLine("模式: ${state.displayMode.label} | 标题标注=${state.tagTitlesInFeed} | 屏蔽AD=${state.blockAlimamaAd} | softMatch=${state.smartSoftMatch} | autoEnrich=${state.autoEnrichSpecs}")
@@ -465,11 +465,11 @@ object FilterEngine {
         tags: String,
         freeShip: Boolean,
         proSeller: Boolean,
-        isAd: Boolean = false,
         hasMarketPrice: Boolean = false,
         isExplicitPersonal: Boolean = false,
         sellerSignals: String = "",
-        rawMetaSnapshot: String = ""
+        rawMetaSnapshot: String = "",
+        isAd: Boolean = false
     ): CapturedItem {
         val rawBase = "$title $tags $area $sellerNick"
         val matchedSpec = if (state.autoEnrichSpecs) {
@@ -722,13 +722,125 @@ object FilterEngine {
 
     fun loadDemoSamples() {
         val samples = listOf(
-            buildCapturedItem("9001020", "荣耀winRT，在保，白色，", 2499.0, 12, "浙江杭州", "杭州个人出", "seller_winrt", "包邮 在保 个人闲置", true, false, false, true, "personal", "{\"demo\":\"personal\"}"),
-            buildCapturedItem("9001021", "品牌 特卖 荣耀win r", 3021.32, 1, "山东", "严选数码店", "seller_jishi_demo", "严选二手 包邮 假货包赔", true, true, false, false, "tag:品牌特卖|tag:假货包赔", "{\"demo\":\"brand_sale\"}"),
-            buildCapturedItem("9001022", "荣耀power2 12+512", 2280.0, 38, "湖北", "湖北玩家", "seller_power2", "验货宝 包邮 描述不符包邮退 市场价2699元", true, false, true, false, "", "{\"demo\":\"power2_personal\"}"),
-            buildCapturedItem("9001012", "99新 小米15 Pro 16+512 仅拆封自用 无暗病无进水 杭州面交", 3780.0, 41, "浙江杭州", "西湖个人闲置", "seller_xh_mi15", "包邮 99新 官方回收补贴 个人闲置", true, false, false, true, "personal", "{\"demo\":\"personal\"}"),
-            buildCapturedItem("9001013", "95新 iPhone 16 Pro Max 256G 沙漠钛金 电池99% 国行在保", 7850.0, 62, "广东广州", "天河果粉出", "seller_ip16pm", "包邮 95新 验货宝 鱼小铺", true, true, false, false, "tag:鱼小铺", "{\"demo\":\"yxp\"}"),
-            buildCapturedItem("9001009", "95新 一加13 24+1TB 素皮后壳 轻微使用痕迹", 4250.0, 19, "广东深圳", "深圳个人数码", "seller_op13", "包邮 95新", true, false, false, false, "", "{\"demo\":\"unknown\"}"),
-            buildCapturedItem("9001003", "高价回收 华为 Mate 70 Pro 小米15 Pro 上门回收", 100.0, 2, "广东深圳", "华强北回收中心", "seller_recycle", "回收", false, true, false, false, "tag:回收", "{\"demo\":\"recycle\"}")
+            buildCapturedItem(
+                itemId = "9001020",
+                title = "荣耀winRT，在保，白色，",
+                price = 2499.0,
+                wantCount = 12,
+                area = "浙江杭州",
+                sellerNick = "杭州个人出",
+                sellerId = "seller_winrt",
+                tags = "包邮 在保 个人闲置",
+                freeShip = true,
+                proSeller = false,
+                hasMarketPrice = false,
+                isExplicitPersonal = true,
+                sellerSignals = "personal",
+                rawMetaSnapshot = "{\"demo\":\"personal\"}",
+                isAd = false
+            ),
+            buildCapturedItem(
+                itemId = "9001021",
+                title = "品牌 特卖 荣耀win r",
+                price = 3021.32,
+                wantCount = 1,
+                area = "山东",
+                sellerNick = "严选数码店",
+                sellerId = "seller_jishi_demo",
+                tags = "严选二手 包邮 假货包赔",
+                freeShip = true,
+                proSeller = true,
+                hasMarketPrice = false,
+                isExplicitPersonal = false,
+                sellerSignals = "tag:品牌特卖|tag:假货包赔",
+                rawMetaSnapshot = "{\"demo\":\"brand_sale\"}",
+                isAd = false
+            ),
+            buildCapturedItem(
+                itemId = "9001022",
+                title = "荣耀power2 12+512",
+                price = 2280.0,
+                wantCount = 38,
+                area = "湖北",
+                sellerNick = "湖北玩家",
+                sellerId = "seller_power2",
+                tags = "验货宝 包邮 描述不符包邮退 市场价2699元",
+                freeShip = true,
+                proSeller = false,
+                hasMarketPrice = true,
+                isExplicitPersonal = false,
+                sellerSignals = "",
+                rawMetaSnapshot = "{\"demo\":\"power2_personal\"}",
+                isAd = false
+            ),
+            buildCapturedItem(
+                itemId = "9001012",
+                title = "99新 小米15 Pro 16+512 仅拆封自用 无暗病无进水 杭州面交",
+                price = 3780.0,
+                wantCount = 41,
+                area = "浙江杭州",
+                sellerNick = "西湖个人闲置",
+                sellerId = "seller_xh_mi15",
+                tags = "包邮 99新 官方回收补贴 个人闲置",
+                freeShip = true,
+                proSeller = false,
+                hasMarketPrice = false,
+                isExplicitPersonal = true,
+                sellerSignals = "personal",
+                rawMetaSnapshot = "{\"demo\":\"personal\"}",
+                isAd = false
+            ),
+            buildCapturedItem(
+                itemId = "9001013",
+                title = "95新 iPhone 16 Pro Max 256G 沙漠钛金 电池99% 国行在保",
+                price = 7850.0,
+                wantCount = 62,
+                area = "广东广州",
+                sellerNick = "天河果粉出",
+                sellerId = "seller_ip16pm",
+                tags = "包邮 95新 验货宝 鱼小铺",
+                freeShip = true,
+                proSeller = true,
+                hasMarketPrice = false,
+                isExplicitPersonal = false,
+                sellerSignals = "tag:鱼小铺",
+                rawMetaSnapshot = "{\"demo\":\"yxp\"}",
+                isAd = false
+            ),
+            buildCapturedItem(
+                itemId = "9001009",
+                title = "95新 一加13 24+1TB 素皮后壳 轻微使用痕迹",
+                price = 4250.0,
+                wantCount = 19,
+                area = "广东深圳",
+                sellerNick = "深圳个人数码",
+                sellerId = "seller_op13",
+                tags = "包邮 95新",
+                freeShip = true,
+                proSeller = false,
+                hasMarketPrice = false,
+                isExplicitPersonal = false,
+                sellerSignals = "",
+                rawMetaSnapshot = "{\"demo\":\"unknown\"}",
+                isAd = false
+            ),
+            buildCapturedItem(
+                itemId = "9001003",
+                title = "高价回收 华为 Mate 70 Pro 小米15 Pro 上门回收",
+                price = 100.0,
+                wantCount = 2,
+                area = "广东深圳",
+                sellerNick = "华强北回收中心",
+                sellerId = "seller_recycle",
+                tags = "回收",
+                freeShip = false,
+                proSeller = true,
+                hasMarketPrice = false,
+                isExplicitPersonal = false,
+                sellerSignals = "tag:回收",
+                rawMetaSnapshot = "{\"demo\":\"recycle\"}",
+                isAd = false
+            )
         )
         recordBatch(samples, isFreshSearch = true)
         logDiag("已载入 ${samples.size} 条本地演示样本（含集市与鱼小铺样本）")
