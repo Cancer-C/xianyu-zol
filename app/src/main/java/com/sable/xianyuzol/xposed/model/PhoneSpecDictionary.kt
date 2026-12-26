@@ -9,6 +9,31 @@ data class PhoneModelSpec(
 object PhoneSpecDictionary {
     val models: List<PhoneModelSpec> = listOf(
         PhoneModelSpec(
+            canonicalName = "荣耀 Power 2",
+            regex = Regex("(?:荣耀|HONOR)?\\s*Power\\s*2(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
+            specText = "荣耀 2026年 安卓Android MagicOS 天玑8500 天玑8500 Elite 5G 三防 10080mAh 直面屏 120Hz 2K 6.79英寸 AMOLED 80W 61w-100w DC调光 7.98mm 216g IP68等级"
+        ),
+        PhoneModelSpec(
+            canonicalName = "红米 Turbo 5 Max",
+            regex = Regex("(?:红米|Redmi)\\s*Turbo\\s*5\\s*Max(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
+            specText = "红米 2026年 安卓Android 澎湃OS 天玑9400/9500 天玑9500s 游戏 快充 5G 9000mAh 100W 61w-100w"
+        ),
+        PhoneModelSpec(
+            canonicalName = "红米 Turbo 5",
+            regex = Regex("(?:红米|Redmi)\\s*Turbo\\s*5(?!\\s*Max)(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
+            specText = "红米 2026年 安卓Android 澎湃OS 天玑8500 5G"
+        ),
+        PhoneModelSpec(
+            canonicalName = "真我 GT7 Pro 竞速版",
+            regex = Regex("(?:真我|realme)\\s*GT\\s*7\\s*Pro\\s*竞速版", RegexOption.IGNORE_CASE),
+            specText = "真我 2025年 安卓Android 高通CPU 骁龙 8 Elite 游戏 快充 5G 三防 5000万像素 1600万像素及以下 6500mAh 6.78英寸 120W 101w-150w 屏幕指纹 LPDDR5X UFS 4.0 八核 双扬声器 光学防抖 450ppi 8.55mm 218g WiFi7 支持蓝牙 支持NFC 红外遥控 GPS导航 北斗导航 GLONASS导航 USB Type-C接口 双卡 IP68等级"
+        ),
+        PhoneModelSpec(
+            canonicalName = "真我 GT7 Pro",
+            regex = Regex("(?:真我|realme)\\s*GT\\s*7\\s*Pro(?!\\s*竞速版)(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
+            specText = "真我 2024年 安卓Android 高通CPU 骁龙 8 Elite 拍照 游戏 快充 5G 三防 5000万像素 1600万像素及以下 6500mAh 6.78英寸 120W 101w-150w 屏幕指纹 超声波指纹 LPDDR5X UFS 4.0 八核 双扬声器 三摄像头 光学防抖 DC调光 450ppi 8.55mm 222.8g WiFi7 支持蓝牙 支持NFC 红外遥控 GPS导航 北斗导航 GLONASS导航 USB Type-C接口 双卡 IP68等级"
+        ),
+        PhoneModelSpec(
             canonicalName = "荣耀 WIN RT",
             regex = Regex("(?:荣耀|HONOR)?\\s*WIN\\s*RT(?![a-zA-Z0-9])", RegexOption.IGNORE_CASE),
             specText = "荣耀 2025年 安卓Android MagicOS 高通CPU 骁龙 8 Elite 游戏 快充 5G 三防 5000万像素 10000mAh 直面屏 185Hz 2K 6.83英寸 OLED 100W 61w-100w 屏幕指纹 超声波指纹 八核 双扬声器 光学防抖 DC调光 支持HDR技术 8.3mm 225g 支持蓝牙 支持NFC 红外遥控 USB Type-C接口 双卡 IP68等级"

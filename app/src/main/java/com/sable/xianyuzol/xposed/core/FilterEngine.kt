@@ -103,6 +103,7 @@ object FilterEngine {
     @Volatile var lastBatchAfter: Int = 0
     @Volatile var lastSearchId: String = ""
     @Volatile var lastReasonSummary: String = ""
+    @Volatile var lastBatchReasonSummary: String = ""
     @Volatile var lastApiName: String = "尚未捕获"
     @Volatile var mtopHookStatus: String = "初始化中"
     @Volatile var onDataChanged: (() -> Unit)? = null
@@ -199,14 +200,15 @@ object FilterEngine {
         val matched = capturedItems.count { it.matched }
         val droppedList = capturedItems.filter { !it.matched }
         val sb = StringBuilder()
-        sb.appendLine("ZOL模块诊断报告 v2.4.0-api102")
+        sb.appendLine("ZOL模块诊断报告 v2.5.0-api102")
         sb.appendLine("Hook: $mtopHookStatus")
         sb.appendLine("API: $lastApiName")
         sb.appendLine("开关: enabled=${state.enabled}, softMatch=${state.smartSoftMatch}, autoEnrich=${state.autoEnrichSpecs}, autoReset=${state.autoResetPoolOnNewSearch}")
-        sb.appendLine("搜索池: 命中 $matched / $total 件（被过滤 ${droppedList.size} 件）")
+        sb.appendLine("本页: 放行 $lastBatchAfter / $lastBatchBefore 件 | 累计池: 命中 $matched / $total 件（被过滤 ${droppedList.size} 件）")
         sb.appendLine("生效条件: ${activeConditionsSummary().ifBlank { "无" }}")
         sb.appendLine("净化开关: ${state.enabledJunkRuleIds.joinToString(",")}")
-        sb.appendLine("过滤原因汇总: ${lastReasonSummary.ifBlank { "无" }}")
+        sb.appendLine("本页过滤原因: ${lastBatchReasonSummary.ifBlank { "无" }}")
+        sb.appendLine("累计池过滤原因: ${lastReasonSummary.ifBlank { "无" }}")
         sb.appendLine("被过滤样本(前8条):")
         droppedList.take(8).forEach { it ->
             sb.appendLine("- id=${it.itemId} | ¥${it.price ?: "?"} | area=${it.area} | seller=${it.sellerNick}(${it.sellerId}) | 原因=${it.dropReason} | 标题=${it.title.take(40)} | tags=${it.tags.take(40)} | sig=${it.sellerSignals}")
@@ -650,7 +652,8 @@ object FilterEngine {
     fun loadDemoSamples() {
         val samples = listOf(
             buildCapturedItem("9001020", "荣耀winRT，在保，白色，", 2499.0, 12, "浙江杭州", "杭州个人出", "seller_winrt", "包邮 在保 个人闲置", true, false, false, true, "personal", "{\"demo\":\"personal\"}"),
-            buildCapturedItem("9001021", "荣耀手机winrt白色", 2299.0, 8, "陕西", "陕西数码店", "seller_jishi_demo", "集市 验货宝 包邮 市场价2644元", true, true, true, false, "tag:集市|市场价", "{\"demo\":\"jishi\"}"),
+            buildCapturedItem("9001021", "品牌 特卖 荣耀win r", 3021.32, 1, "山东", "严选数码店", "seller_jishi_demo", "严选二手 包邮 假货包赔", true, true, false, false, "tag:品牌特卖|tag:假货包赔", "{\"demo\":\"brand_sale\"}"),
+            buildCapturedItem("9001022", "荣耀power2 12+512", 2280.0, 38, "湖北", "湖北玩家", "seller_power2", "验货宝 包邮 描述不符包邮退 市场价2699元", true, false, true, false, "", "{\"demo\":\"power2_personal\"}"),
             buildCapturedItem("9001012", "99新 小米15 Pro 16+512 仅拆封自用 无暗病无进水 杭州面交", 3780.0, 41, "浙江杭州", "西湖个人闲置", "seller_xh_mi15", "包邮 99新 官方回收补贴 个人闲置", true, false, false, true, "personal", "{\"demo\":\"personal\"}"),
             buildCapturedItem("9001013", "95新 iPhone 16 Pro Max 256G 沙漠钛金 电池99% 国行在保", 7850.0, 62, "广东广州", "天河果粉出", "seller_ip16pm", "包邮 95新 验货宝 鱼小铺", true, true, false, false, "tag:鱼小铺", "{\"demo\":\"yxp\"}"),
             buildCapturedItem("9001009", "95新 一加13 24+1TB 素皮后壳 轻微使用痕迹", 4250.0, 19, "广东深圳", "深圳个人数码", "seller_op13", "包邮 95新", true, false, false, false, "", "{\"demo\":\"unknown\"}"),

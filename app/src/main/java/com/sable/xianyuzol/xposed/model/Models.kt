@@ -52,7 +52,7 @@ object PresetCatalog {
         JunkRule("wanted", "屏蔽求购/回收", "求购|收一台|高价收|上门回收|上门收|专业回收|长期回收|收购"),
         JunkRule("rent", "屏蔽出租/租赁", "出租|租赁|日租|月租|免押金租|仅租"),
         JunkRule("deposit", "屏蔽定金/引流", "仅定金|定金链接|订金链接|补差价|勿拍|私信改价|加微信|加微|加V|看主页联系"),
-        JunkRule("broken", "屏蔽坏件/维修", "尸体|坏件|故障机|不开机|进水|零件机|配件机|仅维修|修不好|报废|暗病|锁机|ID锁|监管锁"),
+        JunkRule("broken", "屏蔽坏件/维修", "尸体|坏件|故障机|不开机|进水|零件机|配件机|仅维修|修不好|报废|暗病|锁机|ID锁|监管锁|物主锁|激活锁|网络锁|ID有锁|有锁机"),
         JunkRule("accessory", "屏蔽纯空盒/膜壳", "空盒|空箱|仅盒|单卖盒|只要盒|仅售空盒|仅说明书|手机模型|展示机|机模|仅手机壳|仅保护壳|仅钢化膜|单卖保护壳|单卖充电线|只卖支架|包装盒|说明书|模型|手机壳|保护壳|钢化膜|贴纸|充电线|支架|散热器|键盘膜")
     )
 
@@ -178,7 +178,8 @@ object PresetCatalog {
                     FilterOptionItem("骁龙7 Gen4", "骁龙\\s*7\\s*Gen\\s*4|7\\s*Gen\\s*4"),
                     FilterOptionItem("骁龙7 Gen1", "骁龙\\s*7\\s*Gen\\s*1|7\\s*Gen\\s*1"),
                     FilterOptionItem("骁龙7 Gen3", "骁龙\\s*7\\s*Gen\\s*3|7\\s*Gen\\s*3"),
-                    FilterOptionItem("天玑9400/9500", "天玑\\s*9[45]00"),
+                    FilterOptionItem("天玑9400/9500", "天玑\\s*9[45]00s?"),
+                    FilterOptionItem("天玑8500", "天玑\\s*8500(?:\\s*Elite)?"),
                     FilterOptionItem("天玑9300/9200", "天玑\\s*9[23]00"),
                     FilterOptionItem("麒麟9010/9020", "麒麟\\s*90[12]0"),
                     FilterOptionItem("麒麟9000系", "麒麟\\s*9000"),

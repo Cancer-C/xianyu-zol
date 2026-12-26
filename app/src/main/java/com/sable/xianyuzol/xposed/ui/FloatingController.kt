@@ -229,7 +229,13 @@ object FloatingController {
         val radius = (20 * dm.density + 0.5f).toInt()
         if (FilterEngine.state.enabled) {
             pill.background = roundedRect(ZOL_BLUE, radius, XY_YELLOW, stroke)
-            pill.text = if (total > 0) "ZOL筛选 $matched/$total" else "ZOL筛选"
+            val lb = FilterEngine.lastBatchBefore
+            val la = FilterEngine.lastBatchAfter
+            pill.text = when {
+                total > 0 && lb > 0 && total > lb -> "ZOL页$la/$lb·池$matched/$total"
+                total > 0 -> "ZOL筛选 $matched/$total"
+                else -> "ZOL筛选"
+            }
         } else {
             pill.background = roundedRect(Color.parseColor("#6B7280"), radius, Color.WHITE, stroke)
             pill.text = "ZOL暂停"
@@ -854,7 +860,7 @@ object FloatingController {
                 FilterEngine.state.onlyFreeShip = !FilterEngine.state.onlyFreeShip
                 FilterEngine.saveToPrefs(); FilterEngine.reEvaluateCapturedPool(); renderAll()
             })
-            guardChips.add(makeChip("屏蔽鱼小铺/集市/商家", active = FilterEngine.state.onlyPersonal) {
+            guardChips.add(makeChip("屏蔽鱼小铺/集市/严选/假货包赔", active = FilterEngine.state.onlyPersonal) {
                 FilterEngine.state.onlyPersonal = !FilterEngine.state.onlyPersonal
                 FilterEngine.saveToPrefs(); FilterEngine.reEvaluateCapturedPool(); renderAll()
             })
@@ -870,7 +876,7 @@ object FloatingController {
                 FilterEngine.state.dedupSeller = !FilterEngine.state.dedupSeller
                 FilterEngine.saveToPrefs(); FilterEngine.reEvaluateCapturedPool(); renderAll()
             })
-            guardChips.add(makeChip("机型参数自动补全(80款)", active = FilterEngine.state.autoEnrichSpecs) {
+            guardChips.add(makeChip("机型参数自动补全(85款)", active = FilterEngine.state.autoEnrichSpecs) {
                 FilterEngine.state.autoEnrichSpecs = !FilterEngine.state.autoEnrichSpecs
                 FilterEngine.saveToPrefs(); FilterEngine.reEvaluateCapturedPool(); renderAll()
             })
@@ -1318,14 +1324,16 @@ object FloatingController {
             val activeCondCnt = FilterEngine.countActiveConditions()
             tabViews[1].text = "结果 ($matchedCnt/$droppedCnt)"
 
-            pinnedStatsTv.text = "命中 $matchedCnt / $totalCnt 件 · 被过滤 $droppedCnt · 生效条件 $activeCondCnt 项"
+            val lbText = if (FilterEngine.lastBatchBefore > 0) "本页 ${FilterEngine.lastBatchAfter}/${FilterEngine.lastBatchBefore} · " else ""
+            pinnedStatsTv.text = "${lbText}池命中 $matchedCnt/$totalCnt · 过滤 $droppedCnt · 条件 $activeCondCnt 项"
             pinnedStatsTv.setTextColor(if (matchedCnt == 0 && totalCnt > 0) DANGER_RED else TEXT_DARK)
             pinnedDroppedBtn.text = "看被过滤($droppedCnt)"
             pinnedDroppedBtn.visibility = if (droppedCnt > 0) View.VISIBLE else View.GONE
 
             val reasonSum = FilterEngine.lastReasonSummary
             if (reasonSum.isNotBlank() && droppedCnt > 0) {
-                pinnedReasonTv.text = "过滤原因: $reasonSum"
+                val pageTip = if (FilterEngine.lastBatchBefore >= 6 && FilterEngine.lastBatchAfter <= 2) "（本页条件较严，建议搜具体机型或上滑加载更多）" else ""
+                pinnedReasonTv.text = "累计原因: $reasonSum$pageTip"
                 pinnedReasonTv.visibility = View.VISIBLE
             } else {
                 pinnedReasonTv.visibility = View.GONE

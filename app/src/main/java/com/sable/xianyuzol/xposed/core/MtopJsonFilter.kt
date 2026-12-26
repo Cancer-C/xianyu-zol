@@ -22,7 +22,16 @@ object MtopJsonFilter {
 
     // Text badges that indicate merchant / 鱼小铺 / 闲鱼集市 / 严选
     private val PRO_TAG_TEXT_REGEX = Regex(
-        "鱼小铺|闲鱼集市|(?<![a-zA-Z0-9])集市|闲鱼严选|严选|超级玩家|认证商家|企业店|旗舰店|专卖店|官方店|商家直售|验货宝官方|专业卖家|专业回收|上门回收|长期回收|高价收|二手商|寄卖行|数码回收"
+        "鱼小铺|闲鱼集市|(?<![a-zA-Z0-9])集市|闲鱼严选|严选二手|严选|一机一况|品牌特卖|(?<![a-zA-Z0-9])特卖|假货包赔|超级玩家|认证商家|企业店|旗舰店|专卖店|官方店|商家直售|验货宝官方|专业卖家|专业回收|上门回收|长期回收|高价收|二手商|寄卖行|数码回收"
+    )
+
+    private val SELLER_NICK_SHOP_REGEX = Regex(
+        "循环商店|手机直发|数码直发|正品.*直发|专卖店|旗舰店|官方店|二手店|二手手机|手机城|通讯行|数码商行|商行|寄卖|回收店|回收中心|数码工作室|严选|商贸|科技店|百货店",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val AD_MERCHANT_CARD_REGEX = Regex(
+        "严选二手|一机一况|品牌特卖|假货包赔|鱼小铺|闲鱼集市|高价回收|上门回收"
     )
 
     // Structural keys indicating merchant/鱼小铺/集市 when holding a truthy or non-benign value
@@ -34,7 +43,7 @@ object MtopJsonFilter {
     // Structural value keywords (in utParams / serviceUtParams / trackParams / labelId / type / icon URLs)
     // Carefully avoids generic "fleamarket" domain name and benign "卖家信用极好" / "个人闲置" tags!
     private val PRO_TOKEN_REGEX = Regex(
-        "鱼小铺|闲鱼集市|(?<![a-zA-Z0-9])(?:yxp|yxpseller|highlevelyxpseller|fishshop|fish_shop|xiaopu|jishi|xianyujishi|idle_?market|xianyu_?market|yanxuan|superplayer|super_player|b2c_?seller|pro_?seller|biz_?seller|shop_?badge|merchant_?tag|yxp_?level|yxp_?seller)(?![a-zA-Z0-9])|highLevelYxpSeller",
+        "鱼小铺|闲鱼集市|(?<![a-zA-Z0-9])(?:yxp|yxpseller|highlevelyxpseller|fishshop|fish_shop|xiaopu|jishi|xianyujishi|xianyu_?market|yanxuan|superplayer|super_player|b2c_?seller|pro_?seller|biz_?seller|shop_?badge|merchant_?tag|yxp_?level|yxp_?seller)(?![a-zA-Z0-9])|highLevelYxpSeller",
         RegexOption.IGNORE_CASE
     )
 
@@ -94,11 +103,22 @@ object MtopJsonFilter {
             val parsed = if (entryObj != null) extractCapturedItem(entryObj) else null
 
             if (parsed == null) {
-                if (entryObj != null && skippedSamples.size < 2) {
-                    val keys = mutableListOf<String>()
-                    val itKeys = entryObj.keys()
-                    while (itKeys.hasNext() && keys.size < 8) keys.add(itKeys.next())
-                    skippedSamples.add("keys=${keys.joinToString(",")}")
+                if (entryObj != null) {
+                    val rawStr = entryObj.toString()
+                    val looksLikeProduct = rawStr.contains("itemId") || rawStr.contains("soldPrice") || rawStr.contains("¥") || rawStr.contains("targetUrl")
+                    if (FilterEngine.state.enabled && FilterEngine.state.onlyPersonal && looksLikeProduct && AD_MERCHANT_CARD_REGEX.containsMatchIn(rawStr)) {
+                        droppedCount++
+                        val hit = AD_MERCHANT_CARD_REGEX.find(rawStr)?.value ?: "ad"
+                        val rKey = "特卖/严选卡:$hit"
+                        reasonCounts[rKey] = (reasonCounts[rKey] ?: 0) + 1
+                        continue
+                    }
+                    if (skippedSamples.size < 2) {
+                        val keys = mutableListOf<String>()
+                        val itKeys = entryObj.keys()
+                        while (itKeys.hasNext() && keys.size < 8) keys.add(itKeys.next())
+                        skippedSamples.add("keys=${keys.joinToString(",")}")
+                    }
                 }
                 keptPairs.add(rawEntry to null)
                 continue
@@ -193,7 +213,7 @@ object MtopJsonFilter {
         FilterEngine.totalPassedCount += afterCount
         FilterEngine.lastBatchBefore = itemCardsCount
         FilterEngine.lastBatchAfter = afterCount
-        if (reasonText.isNotEmpty()) FilterEngine.lastReasonSummary = reasonText
+        FilterEngine.lastBatchReasonSummary = reasonText
         FilterEngine.lastApiName = apiName
 
         val modified = FilterEngine.state.enabled && (droppedCount > 0 || FilterEngine.state.sortOption != SortOption.DEFAULT)
@@ -322,9 +342,14 @@ object MtopJsonFilter {
         var isExplicitPersonal = false
 
         // 1. Check readable tag texts (with negation guard)
-        val tagCheckCleaned = BENIGN_SELLER_NEGATION_REGEX.replace(tagsText, " ")
+        val tagCheckCleaned = BENIGN_SELLER_NEGATION_REGEX.replace("$tagsText $title", " ")
         PRO_TAG_TEXT_REGEX.findAll(tagCheckCleaned).forEach { m ->
             signals.add("tag:${m.value}")
+        }
+        if (sellerNick.isNotBlank()) {
+            SELLER_NICK_SHOP_REGEX.find(sellerNick)?.let { m ->
+                signals.add("nick:${m.value}")
+            }
         }
         if (PERSONAL_TOKEN_REGEX.containsMatchIn(tagsText)) {
             isExplicitPersonal = true
@@ -416,7 +441,7 @@ object MtopJsonFilter {
                         if (PRO_KEY_REGEX.matches(k) && vl !in FALSY_VALUES && !vl.contains("personal") && !BENIGN_CREDITS_REGEX.matches(vs)) {
                             // e.g. seller_type="yxp" or "shop" or "b2c" or isYxp="1" or shop_level="L5"
                             if (kl.contains("seller_type") || kl.contains("sellertype") || kl.contains("biz_type") || kl.contains("biztype")) {
-                                if (Regex("yxp|shop|pro|b2c|merchant|jishi|market|yanxuan|business|dealer|recycle|^[2345]$", RegexOption.IGNORE_CASE).containsMatchIn(vl)) {
+                                if (!vl.equals("idle_market") && Regex("yxp|shop|pro|b2c|merchant|jishi|xianyu_market|yanxuan|business|dealer|recycle|^[2345]$", RegexOption.IGNORE_CASE).containsMatchIn(vl)) {
                                     outSignals.add("key:$k=${vs.take(16)}")
                                 }
                             } else {
