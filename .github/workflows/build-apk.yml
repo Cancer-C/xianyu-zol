@@ -1,0 +1,52 @@
+name: Build LSPosed API 102 APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Fetch libxposed API 102 compile-only stubs
+        run: |
+          mkdir -p app/libs
+          curl -fSL "https://repo1.maven.org/maven2/io/github/libxposed/api/102.0.0/api-102.0.0.aar" -o /tmp/api-102.0.0.aar
+          unzip -p /tmp/api-102.0.0.aar classes.jar > app/libs/libxposed-api-102.0.0.jar
+          rm -f /tmp/api-102.0.0.aar
+          ls -lh app/libs/libxposed-api-102.0.0.jar
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Ensure Gradle Wrapper exists
+        run: |
+          if [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
+            gradle wrapper --gradle-version 8.7
+          fi
+          chmod +x gradlew
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Upload LSPosed API 102 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: xianyu-zol-lsposed-api102-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
