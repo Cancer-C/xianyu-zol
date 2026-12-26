@@ -1,12 +1,10 @@
-# 闲鱼 ZOL 高级筛选（libxposed API 102 模块 v2.2.0）
+# 闲鱼 ZOL 高级筛选（libxposed API 102 模块 v2.3.0）
 
-基于现代 **libxposed API 102** 的闲鱼 LSPosed 模块，作用域固定为 `com.taobao.idlefish`。
-
-## v2.2.0 重点优化
-- **新增「在桌面显示模块图标」开关**：通过 `activity-alias` 实现安全隐藏桌面图标；关闭后依然可从 LSPosed / Vector 管理器 → 本模块 → 「设置」随时打开并恢复图标。
-- **修复搜索出现 `0/36`、换多款手机都搜不出结果的问题**：
-  1. 新增 **「宽松模式（未标参数保留）」**（默认开启）：闲鱼卖家常写简短标题（例如「荣耀winRT，在保，白色」），当未提及某项参数时不误杀，仅排除明确冲突的商品；关闭即可切回严格 ZOL 模式。
-  2. **修复净化规则误杀**：自动排除「无暗病 / 无进水 / 无故障 / 无拆无修 / 官方回收补贴 / 以旧换新 / 无定金」等正常表述，并将 `回收` / `定金` 收紧为精准垃圾词。
-  3. **过滤闲鱼圈子噪声标签**（如 `苹果圈`、`21.8万果粉在`），机型字典优先匹配标题再回退标签，防止品牌误识别。
-  4. **新增 17 款 2025-2026 主流新机**（合计 **80 款**）：荣耀 WIN RT、荣耀 WIN、小米 17 / 17 Pro / 17 Pro Max、红米 K90 / K90 Pro Max、iPhone 17 Pro / 17 Pro Max、华为 Mate 80、荣耀 Magic 8、iQOO 15、一加 15、OPPO Find X9 / X9 Pro、vivo X300 / X300 Pro，并补齐 `185Hz` 刷新率标签。
-  5. **增强卡片解析与透明诊断**：兼容 `richTitle` / `titleList` / `clickParam.args.title`；新增「新搜索自动清空旧池」、弹窗顶部实时 **过滤原因统计**、以及本页全部被过滤时的 Toast 提醒。
+## v2.3.0 重点修复：彻底强化「鱼小铺 / 闲鱼集市 / 商家」屏蔽
+- **修复致命 Bug**：移除 `CIRCLE_NOISE_REGEX` 中误删 `闲鱼集市` 的规则。
+- **深度扫描商家与鱼小铺结构化信号**：不再局限于 `content/text` 短文本，全面扫描 `userFishShopLabel`、`fishTags`、`titleTag`/`titleTags`/`prefixTag`/`labelList`/`bizTag`/`marketTag`、`clickParam.args`、`utArgs`、`detailParams`、`trackParams` 以及嵌套 JSON 字符串（如 `serviceUtParams` / `utParams`）和图标 URL，精准命中 `鱼小铺`、`闲鱼集市`、`集市`、`严选`、`超级玩家`、`yxp`、`fishshop`、`highLevelYxpSeller`、`jishi`、`L1~L10` 等标志，同时排除 `卖家信用极好` / `个人闲置` / `非商家` 等误判。
+- **新增 2 个细分净化开关**：
+  - `屏蔽市场价标`（精准拦截类似「市场价2644元」的疑似集市/商家卡片）
+  - `仅看含个人闲置标(严格)`（白名单模式，仅保留明确带 `个人闲置`/`personal` 标记的商品）
+- **修复翻页误清空池的问题**：改用 `searchId` 与显式 `pageNumber == 1` 判断新搜索，避免翻页时把上一页冲掉导致悬浮球显示 `2/10`。
+- **一键抓包定位漏网之鱼**：`命中结果` 每张卡片新增 **「复制标签JSON」** 按钮，且诊断日志首条自动记录 `pro`、`sig`、`pers` 及精简字段结构。

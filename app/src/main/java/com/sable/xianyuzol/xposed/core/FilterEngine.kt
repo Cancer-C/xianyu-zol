@@ -26,6 +26,10 @@ data class CapturedItem(
     val tags: String,
     val freeShip: Boolean,
     val proSeller: Boolean,
+    val hasMarketPrice: Boolean = false,
+    val isExplicitPersonal: Boolean = false,
+    val sellerSignals: String = "",
+    val rawMetaSnapshot: String = "",
     val rawSearchBase: String,
     val matchedModelName: String?,
     val enrichedSearchText: String,
@@ -47,10 +51,12 @@ data class FilterState(
     var excludeWords: String = "",
     val enabledJunkRuleIds: MutableSet<String> = linkedSetOf("wanted", "rent", "deposit", "broken"),
     var onlyFreeShip: Boolean = false,
-    var onlyPersonal: Boolean = false,
+    var onlyPersonal: Boolean = false,          // 屏蔽鱼小铺 / 闲鱼集市 / 严选 / 商家
+    var blockMarketPrice: Boolean = false,      // 屏蔽含「市场价」标的疑似商家商品
+    var strictPersonalOnly: Boolean = false,    // 严格模式：仅保留明确带「个人闲置」标的条目
     var dedupSeller: Boolean = false,
     var autoEnrichSpecs: Boolean = true,
-    var smartSoftMatch: Boolean = true, // 未标注该项参数时保留，不误杀简略标题
+    var smartSoftMatch: Boolean = true,
     var autoResetPoolOnNewSearch: Boolean = true,
     var sortOption: SortOption = SortOption.DEFAULT,
     var showFloatingPill: Boolean = true,
@@ -67,7 +73,6 @@ object FilterEngine {
     private const val PREF_NAME = "xy_zol_lsposed_config_v1"
     private const val KEY_CONFIG_JSON = "config_json"
 
-    // Clean benign negated / platform-promo phrases before junk-word checks
     private val BENIGN_NEGATION_REGEX = Regex(
         "无进水|没有进水|未进水|没进水|不进水|无暗病|没有暗病|没暗病|无故障|没有故障|非故障机?|无维修|未维修|未拆无?修|无拆无?修|不拆不修|无锁机?|官方回收|平台回收|支持回收|回收补贴|以旧换新|无定金|不需要定金|免定金|主页更多"
     )
@@ -84,6 +89,7 @@ object FilterEngine {
     @Volatile var totalPassedCount: Int = 0
     @Volatile var lastBatchBefore: Int = 0
     @Volatile var lastBatchAfter: Int = 0
+    @Volatile var lastSearchId: String = ""
     @Volatile var lastReasonSummary: String = ""
     @Volatile var lastApiName: String = "尚未捕获"
     @Volatile var mtopHookStatus: String = "初始化中"
@@ -95,7 +101,7 @@ object FilterEngine {
     fun logDiag(msg: String) {
         val line = "[${timeFmt.format(Date())}] $msg"
         diagLogs.add(0, line)
-        while (diagLogs.size > 120) {
+        while (diagLogs.size > 150) {
             diagLogs.removeAt(diagLogs.size - 1)
         }
         onDataChanged?.invoke()
@@ -129,6 +135,8 @@ object FilterEngine {
         if (state.excludeWords.isNotBlank()) c++
         if (state.onlyFreeShip) c++
         if (state.onlyPersonal) c++
+        if (state.blockMarketPrice) c++
+        if (state.strictPersonalOnly) c++
         if (state.dedupSeller) c++
         state.dimSelections.values.forEach { if (it.isNotEmpty()) c++ }
         return c
@@ -145,6 +153,8 @@ object FilterEngine {
         state.dimSelections.clear()
         state.onlyFreeShip = false
         state.onlyPersonal = false
+        state.blockMarketPrice = false
+        state.strictPersonalOnly = false
         state.dedupSeller = false
         state.sortOption = SortOption.DEFAULT
         saveToPrefs()
@@ -171,6 +181,8 @@ object FilterEngine {
         root.put("excludeWords", state.excludeWords)
         root.put("onlyFreeShip", state.onlyFreeShip)
         root.put("onlyPersonal", state.onlyPersonal)
+        root.put("blockMarketPrice", state.blockMarketPrice)
+        root.put("strictPersonalOnly", state.strictPersonalOnly)
         root.put("dedupSeller", state.dedupSeller)
         root.put("autoEnrichSpecs", state.autoEnrichSpecs)
         root.put("smartSoftMatch", state.smartSoftMatch)
@@ -218,6 +230,8 @@ object FilterEngine {
         state.excludeWords = obj.optString("excludeWords", "")
         state.onlyFreeShip = obj.optBoolean("onlyFreeShip", false)
         state.onlyPersonal = obj.optBoolean("onlyPersonal", false)
+        state.blockMarketPrice = obj.optBoolean("blockMarketPrice", false)
+        state.strictPersonalOnly = obj.optBoolean("strictPersonalOnly", false)
         state.dedupSeller = obj.optBoolean("dedupSeller", false)
         state.autoEnrichSpecs = obj.optBoolean("autoEnrichSpecs", true)
         state.smartSoftMatch = obj.optBoolean("smartSoftMatch", true)
@@ -310,10 +324,13 @@ object FilterEngine {
         sellerId: String,
         tags: String,
         freeShip: Boolean,
-        proSeller: Boolean
+        proSeller: Boolean,
+        hasMarketPrice: Boolean = false,
+        isExplicitPersonal: Boolean = false,
+        sellerSignals: String = "",
+        rawMetaSnapshot: String = ""
     ): CapturedItem {
         val rawBase = "$title $tags $area $sellerNick"
-        // Match model against title first so circle tags (e.g., "苹果圈") never hijack brand/model!
         val matchedSpec = if (state.autoEnrichSpecs) {
             PhoneSpecDictionary.matchModel(title) ?: PhoneSpecDictionary.matchModel(rawBase)
         } else {
@@ -331,6 +348,10 @@ object FilterEngine {
             tags = tags,
             freeShip = freeShip,
             proSeller = proSeller,
+            hasMarketPrice = hasMarketPrice,
+            isExplicitPersonal = isExplicitPersonal,
+            sellerSignals = sellerSignals,
+            rawMetaSnapshot = rawMetaSnapshot,
             rawSearchBase = rawBase,
             matchedModelName = matchedSpec?.canonicalName,
             enrichedSearchText = enriched,
@@ -369,7 +390,11 @@ object FilterEngine {
         if ((wMin != null || wMax != null) && item.wantCount == null && !state.smartSoftMatch) return "无想要数"
 
         if (state.onlyFreeShip && !item.freeShip) return "非包邮"
-        if (state.onlyPersonal && item.proSeller) return "疑似商家"
+        if (state.onlyPersonal && item.proSeller) {
+            return if (item.sellerSignals.isNotBlank()) "商家:${item.sellerSignals.take(18)}" else "商家/鱼小铺/集市"
+        }
+        if (state.blockMarketPrice && item.hasMarketPrice) return "含市场价标"
+        if (state.strictPersonalOnly && !item.isExplicitPersonal) return "无个人闲置标"
 
         val text = if (state.autoEnrichSpecs) item.enrichedSearchText else item.rawSearchBase.lowercase()
         val junkSafeText = BENIGN_NEGATION_REGEX.replace(item.rawSearchBase, " ").lowercase()
@@ -424,7 +449,6 @@ object FilterEngine {
                 }
             }
             if (!hitSelected) {
-                // Soft-match mode: if seller never wrote ANY option from this dimension (sparse title), keep it!
                 if (state.smartSoftMatch && dim.id != "brand") {
                     val mentionsAnyOptionInDim = dim.options.any { opt ->
                         val re = safeRegex(opt.pattern)
@@ -537,15 +561,14 @@ object FilterEngine {
 
     fun loadDemoSamples() {
         val samples = listOf(
-            buildCapturedItem("9001020", "荣耀winRT，在保，白色，", 2499.0, 12, "浙江杭州", "杭州个人出", "seller_winrt", "包邮 在保", true, false),
-            buildCapturedItem("9001012", "99新 小米15 Pro 16+512 仅拆封自用 无暗病无进水 杭州面交", 3780.0, 41, "浙江杭州", "西湖个人闲置", "seller_xh_mi15", "包邮 99新 官方回收补贴", true, false),
-            buildCapturedItem("9001013", "95新 iPhone 16 Pro Max 256G 沙漠钛金 电池99% 国行在保", 7850.0, 62, "广东广州", "天河果粉出", "seller_ip16pm", "包邮 95新 验货宝", true, false),
-            buildCapturedItem("9001009", "95新 一加13 24+1TB 素皮后壳 轻微使用痕迹", 4250.0, 19, "广东深圳", "深圳个人数码", "seller_op13", "包邮 95新", true, false),
-            buildCapturedItem("9001010", "8成新 红米 K60 12+256 明显划痕 备机可冲", 1099.0, 31, "山东济南", "泉城老哥", "seller_k60", "包邮 8成新", true, false),
-            buildCapturedItem("9001011", "全新未拆封 荣耀 Magic 7 16+512 国行未激活", 4699.0, 24, "湖北武汉", "江城自用未拆", "seller_magic7", "包邮 全新未拆封", true, false),
-            buildCapturedItem("9001003", "高价回收 华为 Mate 70 Pro 小米15 Pro 上门回收", 100.0, 2, "广东深圳", "华强北回收中心", "seller_recycle", "回收", false, true)
+            buildCapturedItem("9001020", "荣耀winRT，在保，白色，", 2499.0, 12, "浙江杭州", "杭州个人出", "seller_winrt", "包邮 在保 个人闲置", true, false, false, true, "personal", "{\"demo\":\"personal\"}"),
+            buildCapturedItem("9001021", "荣耀手机winrt白色", 2299.0, 8, "陕西", "陕西数码店", "seller_jishi_demo", "集市 验货宝 包邮 市场价2644元", true, true, true, false, "tag:集市|市场价", "{\"demo\":\"jishi\"}"),
+            buildCapturedItem("9001012", "99新 小米15 Pro 16+512 仅拆封自用 无暗病无进水 杭州面交", 3780.0, 41, "浙江杭州", "西湖个人闲置", "seller_xh_mi15", "包邮 99新 官方回收补贴 个人闲置", true, false, false, true, "personal", "{\"demo\":\"personal\"}"),
+            buildCapturedItem("9001013", "95新 iPhone 16 Pro Max 256G 沙漠钛金 电池99% 国行在保", 7850.0, 62, "广东广州", "天河果粉出", "seller_ip16pm", "包邮 95新 验货宝 鱼小铺", true, true, false, false, "tag:鱼小铺", "{\"demo\":\"yxp\"}"),
+            buildCapturedItem("9001009", "95新 一加13 24+1TB 素皮后壳 轻微使用痕迹", 4250.0, 19, "广东深圳", "深圳个人数码", "seller_op13", "包邮 95新", true, false, false, false, "", "{\"demo\":\"unknown\"}"),
+            buildCapturedItem("9001003", "高价回收 华为 Mate 70 Pro 小米15 Pro 上门回收", 100.0, 2, "广东深圳", "华强北回收中心", "seller_recycle", "回收", false, true, false, false, "tag:回收", "{\"demo\":\"recycle\"}")
         )
         recordBatch(samples, isFreshSearch = true)
-        logDiag("已载入 ${samples.size} 条本地演示样本（含荣耀winRT短标题）")
+        logDiag("已载入 ${samples.size} 条本地演示样本（含集市与鱼小铺样本）")
     }
 }

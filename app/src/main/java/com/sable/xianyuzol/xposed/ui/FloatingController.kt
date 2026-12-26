@@ -780,8 +780,16 @@ object FloatingController {
                 FilterEngine.state.onlyFreeShip = !FilterEngine.state.onlyFreeShip
                 FilterEngine.saveToPrefs(); FilterEngine.reEvaluateCapturedPool(); renderAll()
             })
-            guardChips.add(makeChip("屏蔽商家/鱼小铺", active = FilterEngine.state.onlyPersonal) {
+            guardChips.add(makeChip("屏蔽鱼小铺/集市/商家", active = FilterEngine.state.onlyPersonal) {
                 FilterEngine.state.onlyPersonal = !FilterEngine.state.onlyPersonal
+                FilterEngine.saveToPrefs(); FilterEngine.reEvaluateCapturedPool(); renderAll()
+            })
+            guardChips.add(makeChip("屏蔽市场价标", active = FilterEngine.state.blockMarketPrice) {
+                FilterEngine.state.blockMarketPrice = !FilterEngine.state.blockMarketPrice
+                FilterEngine.saveToPrefs(); FilterEngine.reEvaluateCapturedPool(); renderAll()
+            })
+            guardChips.add(makeChip("仅看含个人闲置标(严格)", active = FilterEngine.state.strictPersonalOnly) {
+                FilterEngine.state.strictPersonalOnly = !FilterEngine.state.strictPersonalOnly
                 FilterEngine.saveToPrefs(); FilterEngine.reEvaluateCapturedPool(); renderAll()
             })
             guardChips.add(makeChip("同一卖家去重", active = FilterEngine.state.dedupSeller) {
@@ -990,11 +998,28 @@ object FloatingController {
                 }
                 if (item.proSeller) {
                     badges.add(TextView(activity).apply {
-                        text = "疑似商家/鱼小铺"
+                        text = "商家/鱼小铺/集市" + (if (item.sellerSignals.isNotBlank()) " (${item.sellerSignals.take(18)})" else "")
                         textSize = 10.5f
                         setTextColor(Color.parseColor("#D46B08"))
                         setPadding(dp(6), dp(2), dp(6), dp(2))
                         background = roundedRect(Color.parseColor("#FFF7E6"), dp(4))
+                    })
+                } else if (item.isExplicitPersonal) {
+                    badges.add(TextView(activity).apply {
+                        text = "含个人闲置标"
+                        textSize = 10.5f
+                        setTextColor(Color.parseColor("#237804"))
+                        setPadding(dp(6), dp(2), dp(6), dp(2))
+                        background = roundedRect(Color.parseColor("#F6FFED"), dp(4))
+                    })
+                }
+                if (item.hasMarketPrice) {
+                    badges.add(TextView(activity).apply {
+                        text = "含市场价标"
+                        textSize = 10.5f
+                        setTextColor(Color.parseColor("#AD4E00"))
+                        setPadding(dp(6), dp(2), dp(6), dp(2))
+                        background = roundedRect(Color.parseColor("#FFFBE6"), dp(4))
                     })
                 }
                 if (badges.isNotEmpty()) card.addView(makeChipRow(badges))
@@ -1004,6 +1029,13 @@ object FloatingController {
                     gravity = Gravity.END
                     setPadding(0, dp(6), 0, 0)
                 }
+                if (item.rawMetaSnapshot.isNotBlank()) {
+                    acts.addView(makeChip("复制标签JSON", active = false) {
+                        copyToClipboard(activity, "xy_zol_item_meta", "id=${item.itemId}\ntitle=${item.title}\nsig=${item.sellerSignals}\nmeta=${item.rawMetaSnapshot}")
+                        Toast.makeText(activity, "已复制该商品原始标签 JSON，若漏拦可直接粘贴反馈", Toast.LENGTH_LONG).show()
+                    }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) })
+                }
+
                 acts.addView(makeChip("拉黑卖家", active = false, dangerStyle = true) {
                     val key = item.sellerId.ifBlank { item.sellerNick }
                     if (key.isBlank()) {

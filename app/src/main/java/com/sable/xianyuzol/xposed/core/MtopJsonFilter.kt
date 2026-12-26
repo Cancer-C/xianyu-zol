@@ -11,9 +11,46 @@ object MtopJsonFilter {
         RegexOption.IGNORE_CASE
     )
 
+    // Keep 集市 / 闲鱼集市 / 鱼小铺! Only strip pure community circle noise.
     private val CIRCLE_NOISE_REGEX = Regex(
-        "^.{1,10}圈$|\\d+(?:\\.\\d+)?万?.*在$|^\\d+期0?息$|闲鱼集市"
+        "^.{1,10}圈$|\\d+(?:\\.\\d+)?万?.*在$|^\\d+期0?息$"
     )
+
+    private val BENIGN_SELLER_NEGATION_REGEX = Regex(
+        "非商家|不是商家|非鱼小铺|不是鱼小铺|非专业卖家|不是回收商"
+    )
+
+    // Text badges that indicate merchant / 鱼小铺 / 闲鱼集市 / 严选
+    private val PRO_TAG_TEXT_REGEX = Regex(
+        "鱼小铺|闲鱼集市|(?<![a-zA-Z0-9])集市|闲鱼严选|严选|超级玩家|认证商家|企业店|旗舰店|专卖店|官方店|商家直售|验货宝官方|专业卖家|专业回收|上门回收|长期回收|高价收|二手商|寄卖行|数码回收"
+    )
+
+    // Structural keys indicating merchant/鱼小铺/集市 when holding a truthy or non-benign value
+    private val PRO_KEY_REGEX = Regex(
+        "^(?:is_?yxp|yxp|yxp_?seller|yxp_?level|high_?level_?yxp|is_?fish_?shop|fish_?shop|fish_?shop_?level|user_?fish_?shop|is_?shop|is_?pro|is_?merchant|merchant|is_?b2c|is_?jishi|is_?market|is_?yanxuan|super_?player|pro_?seller|shop_?level|shop_?tag|shop_?type|seller_?type|seller_?identity|biz_?seller)$",
+        RegexOption.IGNORE_CASE
+    )
+
+    // Structural value keywords (in utParams / serviceUtParams / trackParams / labelId / type / icon URLs)
+    // Carefully avoids generic "fleamarket" domain name and benign "卖家信用极好" / "个人闲置" tags!
+    private val PRO_TOKEN_REGEX = Regex(
+        "鱼小铺|闲鱼集市|(?<![a-zA-Z0-9])(?:yxp|yxpseller|highlevelyxpseller|fishshop|fish_shop|xiaopu|jishi|xianyujishi|idle_?market|xianyu_?market|yanxuan|superplayer|super_player|b2c_?seller|pro_?seller|biz_?seller|shop_?badge|merchant_?tag|yxp_?level|yxp_?seller)(?![a-zA-Z0-9])|highLevelYxpSeller",
+        RegexOption.IGNORE_CASE
+    )
+
+    // Explicit personal item signal
+    private val PERSONAL_TOKEN_REGEX = Regex(
+        "个人闲置|filterPersonal|(?<![a-zA-Z0-9])personal(?:_?seller|_?item)?(?![a-zA-Z0-9])",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val BENIGN_CREDITS_REGEX = Regex(
+        "^(?:卖家信用极好|卖家信用优秀|卖家信用良好|信用极好|信用优秀|信用良好|芝麻信用|包邮|验货宝|描述不符包邮退|七天无理由|退货宝|同城自提|自提|新发|降价)$"
+    )
+
+    private val MARKET_PRICE_REGEX = Regex("市场价|参考价\\s*[¥￥]?\\d+|指导价")
+
+    private val FALSY_VALUES = setOf("", "0", "false", "null", "none", "n", "no", "[]", "{}")
 
     private val PROVINCES = listOf(
         "北京", "上海", "天津", "重庆", "河北", "山西", "辽宁", "吉林", "黑龙江",
@@ -49,6 +86,7 @@ object MtopJsonFilter {
         val skippedSamples = mutableListOf<String>()
         var itemCardsCount = 0
         var droppedCount = 0
+        var loggedSampleSchema = false
 
         for (i in 0 until beforeTotal) {
             val rawEntry = resultList.opt(i) ?: continue
@@ -64,6 +102,11 @@ object MtopJsonFilter {
                 }
                 keptPairs.add(rawEntry to null)
                 continue
+            }
+
+            if (!loggedSampleSchema) {
+                loggedSampleSchema = true
+                FilterEngine.logDiag("首条结构: id=${parsed.itemId} pro=${parsed.proSeller} sig=[${parsed.sellerSignals}] pers=${parsed.isExplicitPersonal} meta=${parsed.rawMetaSnapshot.take(260)}")
             }
 
             itemCardsCount++
@@ -90,14 +133,29 @@ object MtopJsonFilter {
             }
         }
 
-        // Heuristic: detect fresh search if we see a batch of mostly new IDs on non-tiny payload
-        val prevIds = FilterEngine.capturedItems.map { it.itemId }.toSet()
-        val overlapCount = capturedBatch.count { prevIds.contains(it.itemId) }
-        val looksFresh = itemCardsCount >= 6 && prevIds.isNotEmpty() && overlapCount == 0 &&
-            (dataObj.optInt("pageNumber", -1) == 1 || dataObj.optInt("currentPage", -1) == 1 || !dataObj.has("pageNumber"))
+        // Accurate fresh-search detection using searchId when present, else explicit pageNumber==1
+        val searchId = dataObj.optJSONObject("resultInfo")
+            ?.optJSONObject("searchResControlFields")
+            ?.optString("searchId")
+            .orEmpty()
+            .ifBlank { dataObj.optString("searchId", "") }
+        val pageNum = when {
+            dataObj.has("pageNumber") -> dataObj.optInt("pageNumber", -1)
+            dataObj.has("currentPage") -> dataObj.optInt("currentPage", -1)
+            dataObj.has("page") -> dataObj.optInt("page", -1)
+            else -> -1
+        }
+        val isFreshSearch = when {
+            searchId.isNotBlank() && searchId != FilterEngine.lastSearchId -> true
+            pageNum == 1 -> true
+            else -> false
+        }
+        if (searchId.isNotBlank()) {
+            FilterEngine.lastSearchId = searchId
+        }
 
         if (capturedBatch.isNotEmpty()) {
-            FilterEngine.recordBatch(capturedBatch, isFreshSearch = looksFresh)
+            FilterEngine.recordBatch(capturedBatch, isFreshSearch = isFreshSearch)
         }
 
         val sortedKept = if (FilterEngine.state.enabled && FilterEngine.state.sortOption != SortOption.DEFAULT) {
@@ -139,10 +197,12 @@ object MtopJsonFilter {
             dataObj.put("resultList", newArr)
         }
 
+        val relLen = dataObj.optJSONArray("relateResultList")?.length() ?: 0
+        val relInfo = if (relLen > 0) " | relate:$relLen" else ""
         val skipInfo = if (skippedSamples.isNotEmpty()) " | 跳过非商品:${skippedSamples.size}" else ""
         val reasonInfo = if (reasonText.isNotEmpty()) " | 原因: $reasonText" else ""
         FilterEngine.logDiag(
-            "拦截 $apiName: 商品 $itemCardsCount 件 → 放行 $afterCount / 过滤 $droppedCount$reasonInfo$skipInfo" +
+            "拦截 $apiName: 商品 $itemCardsCount 件 → 放行 $afterCount / 过滤 $droppedCount$reasonInfo$skipInfo$relInfo" +
                 (if (FilterEngine.state.enabled) "" else "（开关已关）")
         )
 
@@ -207,12 +267,20 @@ object MtopJsonFilter {
             ?: parsePriceFromAny(ex?.opt("price"))
             ?: parseNumber(d.opt("price"))
 
-        // Clean platform/circle noise tags (e.g., "苹果圈", "21.8万果粉在")
+        // Collect readable tags (now keeping 集市 / 闲鱼集市 / 鱼小铺 / 市场价!)
         val tagList = linkedSetOf<String>()
-        collectTagTexts(ex?.opt("fishTags"), tagList, 0)
-        collectTagTexts(ex?.optJSONObject("userFishShopLabel")?.opt("tagList"), tagList, 0)
+        collectReadableTagTexts(ex?.opt("fishTags"), tagList, 0)
+        collectReadableTagTexts(ex?.opt("userFishShopLabel"), tagList, 0)
+        collectReadableTagTexts(ex?.opt("titleTag"), tagList, 0)
+        collectReadableTagTexts(ex?.opt("titleTags"), tagList, 0)
+        collectReadableTagTexts(ex?.opt("prefixTag"), tagList, 0)
+        collectReadableTagTexts(ex?.opt("labelList"), tagList, 0)
+        collectReadableTagTexts(ex?.opt("labels"), tagList, 0)
+        collectReadableTagTexts(ex?.opt("bizTag"), tagList, 0)
+        collectReadableTagTexts(ex?.opt("marketTag"), tagList, 0)
+        collectReadableTagTexts(ex?.opt("price"), tagList, 0)
         val tagName = cpArgs?.optString("tagname").orEmpty().trim()
-        if (tagName.isNotEmpty() && tagName.length <= 24 && !CIRCLE_NOISE_REGEX.containsMatchIn(tagName)) {
+        if (tagName.isNotEmpty() && tagName.length <= 32 && !CIRCLE_NOISE_REGEX.containsMatchIn(tagName)) {
             tagList.add(tagName)
         }
         val tagsText = tagList.joinToString(" ")
@@ -240,9 +308,60 @@ object MtopJsonFilter {
             cpArgs?.optString("seller_id")
         )
 
+        // Deep seller classification (鱼小铺 / 闲鱼集市 / 严选 / 商家 / 市场价 / 个人闲置)
+        val signals = linkedSetOf<String>()
+        var isExplicitPersonal = false
+
+        // 1. Check readable tag texts (with negation guard)
+        val tagCheckCleaned = BENIGN_SELLER_NEGATION_REGEX.replace(tagsText, " ")
+        PRO_TAG_TEXT_REGEX.findAll(tagCheckCleaned).forEach { m ->
+            signals.add("tag:${m.value}")
+        }
+        if (PERSONAL_TOKEN_REGEX.containsMatchIn(tagsText)) {
+            isExplicitPersonal = true
+        }
+
+        // 2. Deep scan structured nodes (userFishShopLabel, fishTags, titleTag, clickParam.args, detailParams, utArgs, trackParams)
+        val metaContainers = listOf(
+            "fishShopLabel" to ex?.opt("userFishShopLabel"),
+            "fishTags" to ex?.opt("fishTags"),
+            "titleTag" to ex?.opt("titleTag"),
+            "titleTags" to ex?.opt("titleTags"),
+            "prefixTag" to ex?.opt("prefixTag"),
+            "labelList" to ex?.opt("labelList"),
+            "bizTag" to ex?.opt("bizTag"),
+            "marketTag" to ex?.opt("marketTag"),
+            "sellerInfo" to ex?.opt("sellerInfo"),
+            "shopInfo" to ex?.opt("shopInfo"),
+            "clickArgs" to cpArgs,
+            "utArgs" to main?.opt("utArgs"),
+            "detailParams" to dp,
+            "trackParams" to d.opt("trackParams"),
+            "jump2XianYuHao" to ex?.opt("jump2XianYuHao"),
+            "extInfo" to ex?.opt("extInfo")
+        )
+
+        for ((prefix, node) in metaContainers) {
+            if (node == null) continue
+            val hitPersonal = scanProSignalsRecursive(prefix, node, signals, depth = 0)
+            if (hitPersonal) isExplicitPersonal = true
+        }
+
+        // 3. Check market price presence (e.g. 市场价2644元)
+        val rawPriceNode = ex?.opt("price")?.toString().orEmpty()
+        val rawPriceText = ex?.optString("priceText").orEmpty()
+        val rawOriPrice = ex?.opt("oriPrice")?.toString().orEmpty()
+        val rawPriceInfo = ex?.opt("priceInfo")?.toString().orEmpty()
+        val priceDump = "$rawPriceNode $rawPriceText $rawOriPrice $rawPriceInfo $tagsText"
+        val hasMarketPrice = MARKET_PRICE_REGEX.containsMatchIn(priceDump) ||
+            (ex?.has("marketPrice") == true && firstNonBlank(ex.optString("marketPrice")).isNotEmpty())
+
+        // 4. Compact raw metadata snapshot for diagnostics & 1-tap copy on cards
+        val rawMetaSnapshot = buildCompactMetaSnapshot(ex, cpArgs, dp)
+
         val fullTagCheck = "$tagsText $title"
         val freeShip = Regex("包邮|免运费").containsMatchIn(fullTagCheck)
-        val proSeller = Regex("鱼小铺|超级玩家|认证商家|回收|严选|验货宝官方").containsMatchIn(tagsText)
+        val proSeller = signals.isNotEmpty()
 
         return FilterEngine.buildCapturedItem(
             itemId = itemId,
@@ -254,8 +373,129 @@ object MtopJsonFilter {
             sellerId = sellerId,
             tags = tagsText,
             freeShip = freeShip,
-            proSeller = proSeller
+            proSeller = proSeller,
+            hasMarketPrice = hasMarketPrice,
+            isExplicitPersonal = isExplicitPersonal,
+            sellerSignals = signals.take(5).joinToString("|"),
+            rawMetaSnapshot = rawMetaSnapshot
         )
+    }
+
+    private fun scanProSignalsRecursive(
+        prefix: String,
+        node: Any?,
+        outSignals: MutableSet<String>,
+        depth: Int
+    ): Boolean {
+        if (node == null || depth > 6) return false
+        var sawPersonal = false
+        when (node) {
+            is JSONObject -> {
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = node.opt(k)
+                    val kl = k.lowercase()
+
+                    if (v is String) {
+                        val vs = v.trim()
+                        val vl = vs.lowercase()
+
+                        if (PERSONAL_TOKEN_REGEX.containsMatchIn(vs)) {
+                            sawPersonal = true
+                        }
+                        if (PRO_KEY_REGEX.matches(k) && vl !in FALSY_VALUES && !vl.contains("personal") && !BENIGN_CREDITS_REGEX.matches(vs)) {
+                            // e.g. seller_type="yxp" or "shop" or "b2c" or isYxp="1" or shop_level="L5"
+                            if (kl.contains("seller_type") || kl.contains("sellertype") || kl.contains("biz_type") || kl.contains("biztype")) {
+                                if (Regex("yxp|shop|pro|b2c|merchant|jishi|market|yanxuan|business|dealer|recycle|^[2345]$", RegexOption.IGNORE_CASE).containsMatchIn(vl)) {
+                                    outSignals.add("key:$k=${vs.take(16)}")
+                                }
+                            } else {
+                                outSignals.add("key:$k=${vs.take(16)}")
+                            }
+                        } else if (!BENIGN_CREDITS_REGEX.matches(vs)) {
+                            // Inspect string value (including JSON-encoded serviceUtParams / utParams / image URLs)
+                            if (vs.startsWith("[") || vs.startsWith("{")) {
+                                val parsedInner = runCatching {
+                                    if (vs.startsWith("{")) JSONObject(vs) else JSONArray(vs)
+                                }.getOrNull()
+                                if (parsedInner != null) {
+                                    if (scanProSignalsRecursive("$prefix.$k", parsedInner, outSignals, depth + 1)) {
+                                        sawPersonal = true
+                                    }
+                                    continue
+                                }
+                            }
+                            if (PRO_TOKEN_REGEX.containsMatchIn(vs)) {
+                                val tok = PRO_TOKEN_REGEX.find(vs)?.value ?: k
+                                outSignals.add("$prefix:$tok")
+                            }
+                            // Detect explicit 鱼小铺 L1-L10 level inside userFishShopLabel / fishShop nodes
+                            if (prefix.contains("fishShopLabel", true) && Regex("^L(?:v)?\\s*(?:[1-9]|10)$", RegexOption.IGNORE_CASE).matches(vs)) {
+                                outSignals.add("yxpLvl:$vs")
+                            }
+                        }
+                    } else if (v is Boolean && v) {
+                        if (PRO_KEY_REGEX.matches(k)) outSignals.add("flag:$k=true")
+                        if (kl.contains("personal")) sawPersonal = true
+                    } else if (v is Number && v.toDouble() > 0.0) {
+                        if (PRO_KEY_REGEX.matches(k)) outSignals.add("num:$k=$v")
+                    } else if (v is JSONObject || v is JSONArray) {
+                        if (scanProSignalsRecursive("$prefix.$k", v, outSignals, depth + 1)) {
+                            sawPersonal = true
+                        }
+                    }
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until minOf(node.length(), 20)) {
+                    if (scanProSignalsRecursive(prefix, node.opt(i), outSignals, depth + 1)) {
+                        sawPersonal = true
+                    }
+                }
+            }
+            is String -> {
+                val vs = node.trim()
+                if (PERSONAL_TOKEN_REGEX.containsMatchIn(vs)) sawPersonal = true
+                if (!BENIGN_CREDITS_REGEX.matches(vs) && PRO_TOKEN_REGEX.containsMatchIn(vs)) {
+                    val tok = PRO_TOKEN_REGEX.find(vs)?.value ?: vs.take(12)
+                    outSignals.add("$prefix:$tok")
+                }
+            }
+        }
+        return sawPersonal
+    }
+
+    private fun buildCompactMetaSnapshot(ex: JSONObject?, cpArgs: JSONObject?, dp: JSONObject?): String {
+        val snap = JSONObject()
+        ex?.let { e ->
+            snap.put("exKeys", JSONArray().apply {
+                val it = e.keys()
+                var cnt = 0
+                while (it.hasNext() && cnt < 30) { put(it.next()); cnt++ }
+            })
+            e.opt("userFishShopLabel")?.let { snap.put("userFishShopLabel", it.toString().take(500)) }
+            e.opt("fishTags")?.let { snap.put("fishTags", it.toString().take(900)) }
+            e.opt("titleTag")?.let { snap.put("titleTag", it.toString().take(300)) }
+            e.opt("titleTags")?.let { snap.put("titleTags", it.toString().take(300)) }
+            e.opt("labelList")?.let { snap.put("labelList", it.toString().take(300)) }
+            e.opt("price")?.let { snap.put("price", it.toString().take(250)) }
+        }
+        cpArgs?.let { c ->
+            snap.put("clickArgs", c.toString().take(700))
+        }
+        dp?.let { dObj ->
+            val filtered = JSONObject()
+            val it = dObj.keys()
+            while (it.hasNext()) {
+                val k = it.next()
+                if (!k.equals("title", true) && !k.equals("picUrl", true)) {
+                    filtered.put(k, dObj.optString(k).take(120))
+                }
+            }
+            snap.put("detailParams", filtered.toString().take(500))
+        }
+        return snap.toString()
     }
 
     private fun extractRichTitleText(node: Any?): String {
@@ -319,27 +559,28 @@ object MtopJsonFilter {
         return (if (m.groupValues[2] == "万") n * 10000.0 else n).toInt()
     }
 
-    private fun collectTagTexts(node: Any?, out: MutableSet<String>, depth: Int) {
+    private fun collectReadableTagTexts(node: Any?, out: MutableSet<String>, depth: Int) {
         if (node == null || depth > 5) return
         when (node) {
             is String -> {
                 val s = node.trim()
-                if (s.isNotEmpty() && s.length <= 24 && !CIRCLE_NOISE_REGEX.containsMatchIn(s)) {
+                if (s.isNotEmpty() && s.length <= 32 && !CIRCLE_NOISE_REGEX.containsMatchIn(s) && !s.startsWith("http")) {
                     out.add(s)
                 }
             }
             is JSONArray -> {
-                for (i in 0 until node.length()) collectTagTexts(node.opt(i), out, depth + 1)
+                for (i in 0 until node.length()) collectReadableTagTexts(node.opt(i), out, depth + 1)
             }
             is JSONObject -> {
-                node.optString("content").takeIf { it.isNotBlank() }?.let { collectTagTexts(it, out, depth + 1) }
-                node.optString("text").takeIf { it.isNotBlank() }?.let { collectTagTexts(it, out, depth + 1) }
-                if (node.has("tagList")) collectTagTexts(node.opt("tagList"), out, depth + 1)
-                node.optJSONObject("config")?.optString("content")?.let { collectTagTexts(it, out, depth + 1) }
+                for (key in listOf("content", "text", "label", "name", "labelText")) {
+                    node.optString(key).takeIf { it.isNotBlank() }?.let { collectReadableTagTexts(it, out, depth + 1) }
+                }
+                if (node.has("tagList")) collectReadableTagTexts(node.opt("tagList"), out, depth + 1)
+                node.optJSONObject("config")?.optString("content")?.let { collectReadableTagTexts(it, out, depth + 1) }
                 val keys = node.keys()
                 while (keys.hasNext()) {
                     val v = node.opt(keys.next())
-                    if (v is JSONObject || v is JSONArray) collectTagTexts(v, out, depth + 1)
+                    if (v is JSONObject || v is JSONArray) collectReadableTagTexts(v, out, depth + 1)
                 }
             }
         }

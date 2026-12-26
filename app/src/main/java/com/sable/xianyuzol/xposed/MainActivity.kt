@@ -69,7 +69,7 @@ class MainActivity : Activity() {
         })
 
         body.addView(TextView(this).apply {
-            text = "版本 2.2.0 · libxposed API 102 · 作用域：com.taobao.idlefish（闲鱼）"
+            text = "版本 2.3.0 · libxposed API 102 · 作用域：com.taobao.idlefish（闲鱼）"
             textSize = 13f
             setTextColor(Color.parseColor("#1677FF"))
             setPadding(0, dp(4), 0, dp(16))
@@ -147,7 +147,7 @@ class MainActivity : Activity() {
             }
         }
         card.addView(TextView(this).apply {
-            text = "启用与优化说明（v2.2.0）"
+            text = "启用与优化说明（v2.3.0）"
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#1F2329"))
@@ -160,7 +160,8 @@ class MainActivity : Activity() {
                 "   · 宽松模式（默认开启）：卖家标题没写该项参数时保留，不误杀（如标题只写「荣耀winRT，在保，白色」）\n" +
                 "   · 新词条扩充：已补入荣耀 WIN RT、荣耀 WIN、小米17系列、iPhone 17 Pro系列、华为Mate 80、红米K90系列、一加15、iQOO 15、vivo X300系列、OPPO Find X9系列等 2025-2026 机型\n" +
                 "   · 防误杀净化：已修复「无暗病/无进水/官方回收补贴」被误当成垃圾信息屏蔽的问题\n" +
-                "   · 过滤原因统计：遇到 0/N 时直接显示是被哪一条规则排除，一键清空即可恢复\n" +
+                "   · 鱼小铺/集市深度识别：修复「闲鱼集市」标签被误删问题，新增深度扫描 userFishShopLabel / fishTags / clickParam / detailParams / utParams / 图标URL 中的 yxp、fishshop、jishi、严选、L1-L10 等特征；新增「屏蔽市场价标」与「仅看含个人闲置标」开关\n" +
+                "   · 卡片标签抓包：命中列表每张卡片支持一键「复制标签JSON」，若有漏网鱼小铺可秒定位字段\n" +
                 "4. 若不再需要桌面图标，直接关闭上方「在桌面显示模块图标」即可。"
             textSize = 13f
             setLineSpacing(dp(4).toFloat(), 1f)
